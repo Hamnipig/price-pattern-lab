@@ -1,0 +1,270 @@
+"""Streamlit 공용 위젯·상태 관리."""
+from __future__ import annotations
+import copy, os
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import streamlit as st
+
+from .data import list_datasets, load_dataset, make_sample_dataset, save_dataset, DATA_DIR
+from .features import FeatureStore
+from .strategy import GATES, TRIGGERS, RANK_FACTORS, EXITS, MARKETS, default_spec
+from .presets import BUILTIN, list_user_strategies, load_strategy
+
+ACCENT = "#2f6fdf"
+GREY = "#8a8f98"
+FMT_PCT = {"CAGR", "변동성", "MDD", "벤치 CAGR", "연 알파", "평균 노출", "승률", "평균 이익", "평균 손실"}
+
+
+# ---------------------------------------------------------------- 상태
+def init_state():
+    ss = st.session_state
+    ss.setdefault("data_dir", DATA_DIR)
+    ss.setdefault("dataset", None)
+    ss.setdefault("spec", BUILTIN["v3 추세추종 (최종안)"]())
+    ss.setdefault("spec_ver", 0)
+
+
+def set_spec(spec):
+    st.session_state["spec"] = copy.deepcopy(spec)
+    st.session_state["spec_ver"] += 1
+
+
+@st.cache_resource(show_spinner="데이터와 지표 캐시를 준비하는 중…")
+def get_store(data_dir: str, name: str) -> FeatureStore:
+    return FeatureStore(load_dataset(name, data_dir))
+
+
+def sidebar_dataset():
+    init_state()
+    ss = st.session_state
+    with st.sidebar:
+        st.markdown("### 데이터셋")
+        ss["data_dir"] = st.text_input("데이터 폴더", ss["data_dir"], help="환경변수 PPL_DATA로 기본값 지정")
+        names = list_datasets(ss["data_dir"])
+        if not names:
+            st.warning("데이터셋이 없습니다. '데이터' 페이지에서 샘플을 만들거나 변환 스크립트를 실행하세요.")
+            return None
+        if ss["dataset"] not in names:
+            ss["dataset"] = names[0]
+        ss["dataset"] = st.selectbox("사용할 데이터셋", names, index=names.index(ss["dataset"]))
+        st.caption(f"현재 전략: **{ss['spec']['name']}**")
+    return get_store(ss["data_dir"], ss["dataset"])
+
+
+def require_store():
+    fs = sidebar_dataset()
+    if fs is None:
+        st.stop()
+    return fs
+
+
+# ---------------------------------------------------------------- 입력 위젯
+def _num(label, val, meta, key, help=None):
+    if len(meta) < 4:
+        return st.checkbox(label, bool(val), key=key, help=help)
+    _, lo, hi, step = meta
+    if isinstance(step, int) and not isinstance(step, bool):
+        v = int(round(val)) if val is not None else int(lo)
+        return int(st.number_input(label, int(lo), int(max(hi, v)), v, int(step), key=key, help=help))
+    v = float(val) if val is not None else float(lo)
+    return float(st.number_input(label, float(min(lo, v)), float(max(hi, v)), v, float(step), key=key, help=help,
+                                 format="%.4f" if step < 0.01 else "%.2f"))
+
+
+def _block_params(params_meta, blk, kp):
+    cols = st.columns(max(1, len(params_meta)))
+    for j, (p, meta) in enumerate(params_meta.items()):
+        with cols[j]:
+            blk[p] = _num(p, blk.get(p, meta[0]), meta, f"{kp}.{p}")
+
+
+def strategy_editor(spec: dict, markets: list[str]):
+    """스펙 dict를 그 자리에서 수정한다."""
+    v = st.session_state["spec_ver"]
+    k = lambda s: f"e{v}.{s}"
+    spec["name"] = st.text_input("전략 이름", spec["name"], key=k("name"))
+
+    with st.expander("① 유니버스 · 시장 국면", expanded=False):
+        c1, c2, c3, c4 = st.columns(4)
+        spec["universe"]["tv_min_eok"] = c1.number_input("20일 평균 거래대금 하한(억원)", 0.0, 10000.0,
+                                                        float(spec["universe"]["tv_min_eok"]), 10.0, key=k("tv"))
+        spec["universe"]["common_only"] = c2.checkbox("보통주만 (코드 끝자리 0)", spec["universe"]["common_only"], key=k("common"))
+        spec["regime"]["on"] = c3.checkbox("국면 필터 사용", spec["regime"]["on"], key=k("reg_on"),
+                                           help="지수 종가 > N일 이동평균일 때만 신규 매수")
+        spec["regime"]["ma"] = int(c4.number_input("국면 이동평균(일)", 20, 400, int(spec["regime"]["ma"]), 10, key=k("reg_ma")))
+        src = ["own", "KOSPI"]
+        spec["regime"]["source"] = st.radio("국면 판정 지수", src, index=src.index(spec["regime"].get("source", "own")),
+                                            format_func=lambda x: "시장별 자기 지수 (KOSPI200 / KOSDAQ150)" if x == "own" else "모든 종목에 KOSPI 지수",
+                                            horizontal=True, key=k("reg_src"))
+
+    with st.expander("② 필수 관문 (Gate) — 모두 만족해야 후보", expanded=True):
+        scopes = ["ALL"] + [m for m in MARKETS if m in markets]
+        tabs = st.tabs(["공통" if s == "ALL" else f"{s} 전용" for s in scopes])
+        for tab, scope in zip(tabs, scopes):
+            with tab:
+                spec["gates"].setdefault(scope, {})
+                for gk, meta in GATES.items():
+                    blk = spec["gates"][scope].get(gk) or {"on": False, **{p: m[0] for p, m in meta["params"].items()}}
+                    on = st.checkbox(f"**{meta['label']}** — {meta['desc']}", blk.get("on", False), key=k(f"g.{scope}.{gk}"))
+                    blk["on"] = on
+                    if on:
+                        _block_params(meta["params"], blk, k(f"g.{scope}.{gk}"))
+                    if on or gk in spec["gates"][scope]:
+                        spec["gates"][scope][gk] = blk
+
+    with st.expander("③ 진입 트리거 (시장별)", expanded=True):
+        cols = st.columns(len([m for m in MARKETS if m in markets]) or 1)
+        for col, m in zip(cols, [m for m in MARKETS if m in markets]):
+            with col:
+                t = spec["trigger"][m]
+                types = list(TRIGGERS)
+                typ = st.selectbox(f"{m} 트리거", types, index=types.index(t["type"]),
+                                   format_func=lambda x: TRIGGERS[x]["label"], key=k(f"t.{m}.type"))
+                if typ != t["type"]:
+                    t = {"type": typ, **{p: mm[0] for p, mm in TRIGGERS[typ]["params"].items()}}
+                st.caption(TRIGGERS[typ]["desc"])
+                for p, meta in TRIGGERS[typ]["params"].items():
+                    t[p] = _num(p, t.get(p, meta[0]), meta, k(f"t.{m}.{typ}.{p}"))
+                spec["trigger"][m] = t
+
+    with st.expander("④ 동시 신호 순위 (요인 백분위 가중합)", expanded=False):
+        w = spec["rank"]["weights"]
+        cols = st.columns(4)
+        for j, (fk, meta) in enumerate(RANK_FACTORS.items()):
+            with cols[j % 4]:
+                w[fk] = float(st.number_input(meta["label"], 0.0, 5.0, float(w.get(fk, 0.0)), 0.1, key=k(f"r.{fk}")))
+                if meta["n"]:
+                    spec["rank"]["params"][fk] = int(st.number_input(f"{fk} 기간", 1, 252,
+                                                                     int(spec["rank"]["params"].get(fk, meta["n"])), 1,
+                                                                     key=k(f"rp.{fk}")))
+        spec["rank"]["weights"] = {a: b for a, b in w.items() if b}
+
+    with st.expander("⑤ 청산 (하나라도 해당하면 다음 날 매도)", expanded=True):
+        for ek, meta in EXITS.items():
+            blk = spec["exits"][ek]
+            blk["on"] = st.checkbox(f"**{meta['label']}** — {meta['desc']}", blk["on"], key=k(f"x.{ek}"))
+            if blk["on"]:
+                _block_params(meta["params"], blk, k(f"x.{ek}"))
+
+    with st.expander("⑥ 비중 · 포트폴리오 한도", expanded=False):
+        s, p = spec["sizing"], spec["portfolio"]
+        methods = ["risk", "atr_inverse", "equal"]
+        lab = {"risk": "위험예산 (손절폭 기준)", "atr_inverse": "ATR 역가중 (모델2 공식)", "equal": "동일 비중"}
+        s["method"] = st.radio("비중 방식", methods, index=methods.index(s["method"]), format_func=lab.get,
+                               horizontal=True, key=k("sz"))
+        c = st.columns(4)
+        if s["method"] == "risk":
+            s["risk_per_trade"] = c[0].number_input("종목당 위험예산(NAV 비율)", 0.0005, 0.05, float(s["risk_per_trade"]), 0.0005, format="%.4f", key=k("rpt"),
+                                                    help="w = min(상한, 위험예산 ÷ (k·ATR/P)). k는 추적손절 k (꺼져 있으면 아래 값)")
+            s["stop_k"] = c[1].number_input("손절폭 k (추적손절 꺼짐 시)", 0.5, 10.0, float(s.get("stop_k", 2.5)), 0.25, key=k("stopk"))
+        elif s["method"] == "atr_inverse":
+            s["atr_target"] = c[0].number_input("목표값 (w = 목표 ÷ ATR/P)", 0.0005, 0.05, float(s["atr_target"]), 0.0005, format="%.4f", key=k("atrt"))
+        else:
+            s["w_equal"] = c[0].number_input("종목 비중", 0.005, 0.5, float(s["w_equal"]), 0.005, key=k("weq"))
+        s["w_cap"] = c[2].number_input("종목 비중 상한", 0.005, 0.5, float(s["w_cap"]), 0.005, key=k("wcap"))
+        c = st.columns(4)
+        p["max_pos"] = int(c[0].number_input("최대 종목 수", 1, 200, int(p["max_pos"]), 1, key=k("mp")))
+        p["max_gross"] = c[1].number_input("총 노출 상한", 0.1, 1.0, float(p["max_gross"]), 0.05, key=k("mg"))
+        p["kosdaq_cap"] = c[2].number_input("KOSDAQ 합계 상한", 0.0, 1.0, float(p.get("kosdaq_cap", 1.0)), 0.05, key=k("kq"))
+        sm = c[3].number_input("업종당 최대 종목 (0=제한 없음)", 0, 50, int(p.get("sector_max") or 0), 1, key=k("sm"))
+        p["sector_max"] = int(sm) or None
+
+    with st.expander("⑦ 체결 · 비용 · 기간", expanded=False):
+        x, co, per = spec["execution"], spec["costs"], spec["period"]
+        c = st.columns(3)
+        x["price"] = c[0].radio("체결가 (t+1)", ["O", "HLC3"], index=["O", "HLC3"].index(x["price"]),
+                                format_func=lambda a: "시가" if a == "O" else "(고+저+종)/3", horizontal=True, key=k("px"),
+                                help="시가 자료가 없는 데이터셋은 자동으로 HLC3")
+        gap_on = c[1].checkbox("갭 추격 금지", x.get("gap_max") is not None, key=k("gapon"))
+        x["gap_max"] = c[2].number_input("허용 갭(신호 종가 대비)", 0.0, 0.3, float(x.get("gap_max") or 0.07), 0.01, key=k("gap")) if gap_on else None
+        c = st.columns(5)
+        co["commission"] = c[0].number_input("수수료(편도)", 0.0, 0.01, float(co["commission"]), 0.00005, format="%.5f", key=k("com"))
+        co["tax_KOSPI"] = c[1].number_input("매도세 KOSPI", 0.0, 0.01, float(co["tax_KOSPI"]), 0.0001, format="%.4f", key=k("tk"))
+        co["tax_KOSDAQ"] = c[2].number_input("매도세 KOSDAQ", 0.0, 0.01, float(co["tax_KOSDAQ"]), 0.0001, format="%.4f", key=k("tq"))
+        co["slip_KOSPI"] = c[3].number_input("슬리피지 KOSPI(편도)", 0.0, 0.02, float(co["slip_KOSPI"]), 0.00025, format="%.5f", key=k("sk"))
+        co["slip_KOSDAQ"] = c[4].number_input("슬리피지 KOSDAQ(편도)", 0.0, 0.02, float(co["slip_KOSDAQ"]), 0.00025, format="%.5f", key=k("sq"))
+        c = st.columns(3)
+        per["start"] = str(c[0].date_input("시작일", pd.Timestamp(per["start"]), key=k("st")))
+        end_on = c[1].checkbox("종료일 지정", per.get("end") is not None, key=k("endon"))
+        per["end"] = str(c[1].date_input("종료일", pd.Timestamp(per["end"] or "2026-12-31"), key=k("en"))) if end_on else None
+        per["is_end"] = str(c[2].date_input("표본 내(IS) 마지막 날", pd.Timestamp(per["is_end"]), key=k("ise"),
+                                            help="이 날까지 = 표본 내(선택용), 이후 = 표본 외(확인용)"))
+    return spec
+
+
+def strategy_picker():
+    opts = list(BUILTIN) + [f"[저장] {n}" for n in list_user_strategies()]
+    c1, c2 = st.columns([3, 1])
+    pick = c1.selectbox("불러올 전략", opts, key="pick_strategy")
+    if c2.button("불러오기", width="stretch"):
+        name = pick.replace("[저장] ", "")
+        set_spec(load_strategy(name))
+        st.rerun()
+
+
+# ---------------------------------------------------------------- 출력
+def fmt_metrics(d: dict) -> dict:
+    out = {}
+    for k, v in d.items():
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            out[k] = "–"
+        elif k in FMT_PCT:
+            out[k] = f"{v:.1%}"
+        else:
+            out[k] = f"{v:,.2f}"
+    return out
+
+
+def metric_cards(st_: dict, bench_st: dict | None = None):
+    cols = st.columns(6)
+    items = [("CAGR", "연평균 수익률"), ("Sharpe", "Sharpe"), ("MDD", "최대낙폭"), ("연 알파", "연 알파"),
+             ("베타", "베타"), ("평균 노출", "평균 노출")]
+    f = fmt_metrics(st_)
+    fb = fmt_metrics(bench_st or {})
+    for c, (key, lab) in zip(cols, items):
+        c.metric(lab, f.get(key, "–"), help=f"벤치마크: {fb.get(key, '–')}" if bench_st else None)
+
+
+def equity_chart(nav: pd.Series, bench: pd.Series | None, gross: pd.Series | None = None, is_end=None, others: dict | None = None):
+    fig = make_subplots(rows=3 if gross is not None else 2, cols=1, shared_xaxes=True,
+                        row_heights=[0.6, 0.2, 0.2] if gross is not None else [0.7, 0.3], vertical_spacing=0.04)
+    n = nav / nav.iloc[0]
+    if bench is not None:
+        b = bench.reindex(nav.index).ffill()
+        b = b / b.iloc[0]
+        fig.add_trace(go.Scatter(x=b.index, y=b, name="벤치마크", line=dict(color=GREY, width=1.4)), 1, 1)
+        fig.add_trace(go.Scatter(x=b.index, y=b / b.cummax() - 1, name="벤치 낙폭", line=dict(color=GREY, width=1),
+                                 showlegend=False), 2, 1)
+    for lab, s in (others or {}).items():
+        s = s / s.iloc[0]
+        fig.add_trace(go.Scatter(x=s.index, y=s, name=lab, line=dict(width=1.2)), 1, 1)
+    fig.add_trace(go.Scatter(x=n.index, y=n, name="전략", line=dict(color=ACCENT, width=2.4)), 1, 1)
+    fig.add_trace(go.Scatter(x=n.index, y=n / n.cummax() - 1, name="전략 낙폭", fill="tozeroy",
+                             line=dict(color=ACCENT, width=1), showlegend=False), 2, 1)
+    if gross is not None:
+        fig.add_trace(go.Scatter(x=gross.index, y=gross, name="노출", line=dict(color=ACCENT, width=1), fill="tozeroy",
+                                 showlegend=False), 3, 1)
+        fig.update_yaxes(title_text="노출", tickformat=".0%", row=3, col=1)
+    if is_end:
+        for r in range(1, 3):
+            fig.add_vline(x=pd.Timestamp(is_end), line=dict(color=GREY, dash="dash", width=1), row=r, col=1)
+    fig.update_yaxes(title_text="누적(시작=1)", row=1, col=1)
+    fig.update_yaxes(title_text="낙폭", tickformat=".0%", row=2, col=1)
+    fig.update_layout(height=620, margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h", y=1.04),
+                      hovermode="x unified")
+    return fig
+
+
+def pct_table(df: pd.DataFrame):
+    return df.style.format(lambda v: "–" if pd.isna(v) else (f"{v:.1%}" if isinstance(v, (float, np.floating)) and abs(v) < 5 else f"{v:,.2f}"))
+
+
+def stats_table(d: dict[str, dict]) -> pd.DataFrame:
+    df = pd.DataFrame(d)
+    out = df.astype(object).copy()
+    for i in df.index:
+        for c in df.columns:
+            out.loc[i, c] = fmt_metrics({i: df.loc[i, c]})[i]
+    return out

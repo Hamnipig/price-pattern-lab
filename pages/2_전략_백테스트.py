@@ -1,0 +1,89 @@
+import copy, json
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+from ppl.ui import (init_state, require_store, strategy_editor, strategy_picker, set_spec, metric_cards,
+                    equity_chart, stats_table, pct_table)
+from ppl.strategy import build_signals, spec_hash
+from ppl.engine import backtest
+from ppl.metrics import perf_stats, split_stats, yearly
+from ppl.presets import save_strategy, merge_defaults
+from ppl.registry import log_run
+
+st.set_page_config(page_title="전략 백테스트 · Price Pattern Lab", page_icon="🧪", layout="wide")
+init_state()
+fs = require_store()
+ss = st.session_state
+st.title("🧪 전략 백테스트")
+
+left, right = st.columns([5, 7], gap="large")
+with left:
+    strategy_picker()
+    spec = strategy_editor(ss["spec"], fs.ds.markets)
+    c1, c2, c3 = st.columns(3)
+    run = c1.button("▶ 백테스트 실행", type="primary", width="stretch")
+    if c2.button("💾 전략 저장", width="stretch"):
+        st.toast(f"strategies/{save_strategy(spec)}.json 저장")
+    c3.download_button("JSON 내려받기", json.dumps(spec, ensure_ascii=False, indent=2), f"{spec['name']}.json",
+                       width="stretch")
+    up = st.file_uploader("전략 JSON 올리기", type="json")
+    if up is not None and st.button("올린 JSON 적용"):
+        set_spec(merge_defaults(json.load(up)))
+        st.rerun()
+
+with right:
+    if run:
+        bar = st.progress(0.0, "신호 계산 중…")
+        sig = build_signals(fs, spec)
+        bar.progress(0.05, "백테스트 중…")
+        res, tr = backtest(fs, sig, spec, progress=lambda p: bar.progress(0.05 + 0.95 * p, "백테스트 중…"))
+        bar.empty()
+        ss["last"] = {"spec": copy.deepcopy(spec), "hash": spec_hash(spec), "res": res, "tr": tr,
+                      "dataset": ss["dataset"], "n_signals": int((sig.entry & sig.regime).values.sum())}
+    last = ss.get("last")
+    if not last:
+        st.info("왼쪽에서 전략을 고르고 ▶ 백테스트 실행을 누르세요.")
+        st.stop()
+    if last["hash"] != spec_hash(spec) or last["dataset"] != ss["dataset"]:
+        st.warning("아래 결과는 이전 설정으로 실행한 것입니다. 바뀐 설정을 반영하려면 다시 실행하세요.")
+    res, tr, sp = last["res"], last["tr"], last["spec"]
+    bench = fs.ds.bench
+    full = perf_stats(res.nav, bench, tr, res.gross, res.attrs["turnover"])
+    b = bench.reindex(res.index).ffill()
+    bst = perf_stats(b / b.iloc[0])
+    st.subheader(sp["name"])
+    st.caption(f"{last['dataset']} · {res.index[0].date()} ~ {res.index[-1].date()} · 체결가 {res.attrs['exec_price']} · "
+               f"진입 신호 {last['n_signals']:,}건 · 누적 비용 NAV의 {res.attrs['cost_paid']:.1%}")
+    metric_cards(full, bst)
+    st.plotly_chart(equity_chart(res.nav, bench, res.gross, sp["period"].get("is_end")), width="stretch")
+
+    t1, t2, t3, t4 = st.tabs(["표본 내/외", "연도별", "거래 내역", "실행 기록"])
+    with t1:
+        sp_st = split_stats(res, tr, bench, sp["period"].get("is_end"))
+        sp_st["벤치마크(전체)"] = bst
+        st.dataframe(stats_table(sp_st), width="stretch")
+        st.caption("Sharpe = 연환산 평균 ÷ 연환산 표준편차 (무위험수익률 0). 알파·베타는 벤치마크 일간 회귀.")
+    with t2:
+        st.dataframe(pct_table(yearly(res.nav, bench, res.gross)), width="stretch")
+    with t3:
+        if len(tr):
+            c = st.columns(3)
+            c[0].plotly_chart(px.histogram(tr, x="ret", nbins=60, title="거래별 수익률").update_layout(height=280),
+                              width="stretch")
+            c[1].plotly_chart(px.pie(tr, names="reason", title="청산 사유").update_layout(height=280),
+                              width="stretch")
+            c[2].plotly_chart(px.histogram(tr, x="hold_days", nbins=50, title="보유일").update_layout(height=280),
+                              width="stretch")
+            show = tr[["date_in", "date_out", "ticker", "name", "market", "px_in", "px_out", "ret", "hold_days", "reason"]]
+            st.dataframe(show.sort_values("date_out", ascending=False), width="stretch", height=320)
+            st.download_button("거래 내역 CSV", show.to_csv(index=False).encode("utf-8-sig"), "trades.csv")
+        op = res.attrs.get("open_positions", [])
+        if op:
+            st.markdown("**마지막 날 보유 종목**")
+            st.dataframe(pd.DataFrame(op, columns=["종목", "진입일", "진입가", "현재가"]), width="stretch")
+    with t4:
+        note = st.text_input("메모 (선택)")
+        if st.button("📒 이 실행을 실험 기록에 저장"):
+            m = {"전체": full, **{k: v for k, v in split_stats(res, tr, bench, sp["period"].get("is_end")).items() if k != "전체"}}
+            rid = log_run(sp, last["dataset"], m, res.nav, res.gross, note)
+            st.success(f"저장: {rid}")

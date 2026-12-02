@@ -1,0 +1,27 @@
+import os, glob
+import pytest
+from streamlit.testing.v1 import AppTest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PAGES = ["app.py"] + sorted(glob.glob(os.path.join(ROOT, "pages", "*.py")))
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_page_loads(page, sample_dir, tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("PPL_EXPERIMENTS", str(tmp_path / "exp"))
+    at = AppTest.from_file(os.path.join(ROOT, page) if not os.path.isabs(page) else page, default_timeout=120)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    assert not at.exception, at.exception
+
+
+def test_backtest_button(sample_dir, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "2_전략_백테스트.py"), default_timeout=300)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    btn = [b for b in at.button if "백테스트 실행" in b.label][0]
+    btn.click().run()
+    assert not at.exception, at.exception
+    assert "last" in at.session_state

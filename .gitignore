@@ -1,0 +1,11 @@
+# 원자료·산출물은 커밋하지 않음
+data/*
+!data/README.md
+experiments/
+*.xlsx
+*.parquet
+*.pkl
+__pycache__/
+.pytest_cache/
+.venv/
+.DS_Store

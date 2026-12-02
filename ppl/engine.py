@@ -1,0 +1,188 @@
+"""일간 이벤트 백테스트 엔진.
+
+t일 종가로 신호·청산을 판정하고 t+1일에 체결한다.
+  - 체결가: 시가(O) 또는 (고+저+종)/3 VWAP 근사
+  - 거래정지(거래대금 0)는 체결 이월, 상한가 잠김 매수 불가, 하한가 잠김 매도 이월
+  - 자료가 끊긴 종목(상장폐지)은 마지막 유효 종가로 청산
+  - 비중은 진입 시점에 고정 (정기 리밸런싱 없음)
+"""
+from __future__ import annotations
+import numpy as np
+import pandas as pd
+from .features import FeatureStore
+from .strategy import Signals
+
+
+def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
+    C = fs.C
+    dates = C.index
+    per = spec["period"]
+    t0 = max(1, dates.searchsorted(pd.Timestamp(per["start"])))
+    t1 = len(dates) if not per.get("end") else dates.searchsorted(pd.Timestamp(per["end"]), side="right")
+    tick = np.array(C.columns)
+    N = len(tick)
+    mk = fs.market.reindex(tick).fillna("KOSPI").values
+    ex, sz, pf, xc, co = spec["exits"], spec["sizing"], spec["portfolio"], spec["execution"], spec["costs"]
+
+    Cv = C.values
+    Cff = C.ffill().values
+    Hv, Lv = fs.H.values, fs.L.values
+    use_open = xc.get("price", "O") == "O" and fs.O is not None
+    Pex = (fs.O if use_open else fs.HLC3).values
+    TRD = fs.tradable.values
+    ATR20 = fs.atr(20).values
+    tr_on = ex["trailing_atr"]["on"]
+    ATRt = fs.atr(int(ex["trailing_atr"]["atr_n"])).values if tr_on else None
+    ENT = (sig.entry & sig.regime).values
+    RNK = sig.rank.values
+    STX = sig.state_exit.values
+    SEC = fs.ds.sector.values if (fs.ds.sector is not None and pf.get("sector_max")) else None
+    last_idx = np.array([C[c].notna().values.nonzero()[0].max() for c in tick])
+    end_ix = int(last_idx.max())
+
+    tax = np.where(mk == "KOSDAQ", co["tax_KOSDAQ"], co["tax_KOSPI"])
+    slip = np.where(mk == "KOSDAQ", co["slip_KOSDAQ"], co["slip_KOSPI"])
+    sell_c = co["commission"] + tax + slip
+    buy_c = co["commission"] + slip
+    stop_k = ex["trailing_atr"]["k"] if tr_on else sz.get("stop_k", 2.5)
+    mcap = {"KOSPI": 1.0, "KOSDAQ": pf.get("kosdaq_cap", 1.0)}
+
+    sh = np.zeros(N); epx = np.zeros(N); eatr = np.zeros(N); peak = np.zeros(N); ent_t = np.full(N, -1)
+    cash = 1.0
+    navs, gross_h, npos_h, cost_h = [], [], [], []
+    trades = []
+    pend_buy, pend_sell = {}, {}
+    cost_paid = turnover = 0.0
+    nav_prev = 1.0
+
+    def _sell(i, px, d, why):
+        nonlocal cash, cost_paid, turnover
+        val = sh[i] * px
+        c = val * sell_c[i]
+        cash += val - c; cost_paid += c; turnover += val
+        trades.append((tick[i], ent_t[i], d, epx[i], px, why))
+        sh[i] = 0
+
+    for d in range(t0, t1):
+        if progress is not None and (d - t0) % 250 == 0:
+            progress((d - t0) / max(1, t1 - t0))
+        c_day = cost_paid
+        # (1) 상장폐지 강제 청산
+        for i in np.nonzero(sh > 0)[0]:
+            if d > last_idx[i] and last_idx[i] < end_ix:
+                _sell(i, Cff[last_idx[i], i], d, "delist"); pend_sell.pop(i, None)
+        # (2) 매도 체결
+        for i, why in list(pend_sell.items()):
+            if sh[i] <= 0:
+                pend_sell.pop(i); continue
+            px = Pex[d, i]
+            if not TRD[d, i] or not np.isfinite(px):
+                continue
+            if Hv[d, i] == Lv[d, i] and Cv[d, i] / Cff[d - 1, i] - 1 <= -xc["limit"]:
+                continue
+            _sell(i, px, d, why); pend_sell.pop(i)
+        # (3) 매수 체결
+        if pend_buy:
+            mv_prev = sh * np.nan_to_num(Cff[d - 1])
+            gross_now = mv_prev.sum() / nav_prev
+            mkt_w = {m: mv_prev[mk == m].sum() / nav_prev for m in mcap}
+            for i, (w, _) in sorted(pend_buy.items(), key=lambda kv: -kv[1][1]):
+                px = Pex[d, i]
+                if sh[i] > 0 or not TRD[d, i] or not np.isfinite(px):
+                    continue
+                pc = Cv[d - 1, i]
+                if xc.get("gap_max") is not None and px / pc - 1 > xc["gap_max"]:
+                    continue
+                if Hv[d, i] == Lv[d, i] and Cv[d, i] / pc - 1 >= xc["limit"]:
+                    continue
+                w = min(w, pf["max_gross"] - gross_now, mcap[mk[i]] - mkt_w[mk[i]])
+                if w < 0.0025:
+                    continue
+                val = min(w * nav_prev, cash / (1 + buy_c[i]))
+                if val <= 0:
+                    continue
+                c = val * buy_c[i]
+                cash -= val + c; cost_paid += c; turnover += val
+                sh[i] = val / px; epx[i] = px; eatr[i] = ATR20[d - 1, i]
+                peak[i] = max(px, Cv[d, i]) if np.isfinite(Cv[d, i]) else px; ent_t[i] = d
+                gross_now += w; mkt_w[mk[i]] += w
+            pend_buy = {}
+        # (4) 평가
+        held = sh > 0
+        mv = (sh[held] * np.nan_to_num(Cff[d, held])).sum()
+        nav = cash + mv
+        navs.append(nav); gross_h.append(mv / nav if nav > 0 else 0); npos_h.append(int(held.sum()))
+        cost_h.append(cost_paid - c_day)
+        nav_prev = nav
+        if d == t1 - 1:
+            break
+        # (5) 청산 판정
+        for i in np.nonzero(held)[0]:
+            if i in pend_sell:
+                continue
+            c_ = Cv[d, i]
+            if not np.isfinite(c_):
+                continue
+            peak[i] = max(peak[i], c_)
+            why = None
+            if STX[d, i]:
+                why = "rule"
+            elif tr_on and c_ < peak[i] - ex["trailing_atr"]["k"] * ATRt[d, i]:
+                why = "trail"
+            elif ex["fixed_stop_atr"]["on"] and c_ < epx[i] - ex["fixed_stop_atr"]["k"] * eatr[i]:
+                why = "stop"
+            elif ex["fixed_stop_pct"]["on"] and c_ < epx[i] * (1 - ex["fixed_stop_pct"]["pct"]):
+                why = "stop"
+            elif ex["take_profit_pct"]["on"] and c_ > epx[i] * (1 + ex["take_profit_pct"]["pct"]):
+                why = "target"
+            elif ex["time_stop"]["on"] and d - ent_t[i] + 1 >= ex["time_stop"]["days"]:
+                why = "time"
+            if why:
+                pend_sell[i] = why
+        # (6) 진입 후보
+        slots = pf["max_pos"] - (int(held.sum()) - len(pend_sell))
+        if slots > 0:
+            cand = np.nonzero(ENT[d] & ~held)[0]
+            if len(cand):
+                order = cand[np.argsort(-RNK[d, cand], kind="stable")]
+                sec_cnt = {}
+                if SEC is not None:
+                    for j in np.nonzero(held)[0]:
+                        if j not in pend_sell:
+                            sec_cnt[SEC[d, j]] = sec_cnt.get(SEC[d, j], 0) + 1
+                for i in order:
+                    if slots <= 0:
+                        break
+                    if SEC is not None:
+                        s_ = SEC[d, i]
+                        if sec_cnt.get(s_, 0) >= pf["sector_max"]:
+                            continue
+                        sec_cnt[s_] = sec_cnt.get(s_, 0) + 1
+                    atrp = ATR20[d, i] / Cv[d, i]
+                    if not np.isfinite(atrp) or atrp <= 0:
+                        continue
+                    if sz["method"] == "risk":
+                        w = min(sz["w_cap"], sz["risk_per_trade"] / (stop_k * atrp))
+                    elif sz["method"] == "atr_inverse":
+                        w = min(sz["w_cap"], sz["atr_target"] / atrp)
+                    else:
+                        w = sz["w_equal"]
+                    pend_buy[i] = (w, RNK[d, i])
+                    slots -= 1
+
+    idx = dates[t0:t0 + len(navs)]
+    res = pd.DataFrame({"nav": navs, "gross": gross_h, "npos": npos_h, "cost": cost_h}, index=idx)
+    tr = pd.DataFrame(trades, columns=["ticker", "t_in", "t_out", "px_in", "px_out", "reason"])
+    if len(tr):
+        tr["date_in"] = dates[tr.t_in.values]
+        tr["date_out"] = dates[tr.t_out.values]
+        tr["hold_days"] = tr.t_out - tr.t_in
+        tr["ret"] = tr.px_out / tr.px_in - 1
+        tr["market"] = fs.market.reindex(tr.ticker).values
+        names = fs.ds.meta["name"] if "name" in fs.ds.meta else None
+        tr["name"] = names.reindex(tr.ticker).values if names is not None else ""
+    res.attrs.update(cost_paid=cost_paid, turnover=turnover, exec_price="O" if use_open else "HLC3")
+    # 현재 보유
+    open_pos = [(tick[i], dates[ent_t[i]], epx[i], Cff[t0 + len(navs) - 1, i]) for i in np.nonzero(sh > 0)[0]]
+    res.attrs["open_positions"] = open_pos
+    return res, tr

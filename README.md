@@ -1,0 +1,177 @@
+# Price Pattern Lab
+
+가격·거래대금 기반 **주가 패턴 퀀트 모델**을 블록 단위로 조립하고, 한국 주식 데이터로 백테스트하고, 과최적화를 경계하면서 파라미터를 탐색하기 위한 Streamlit 대시보드입니다.
+
+- **전략 백테스트**: 프리셋(v3 추세추종, 모델1·모델2 원문, 역추세 예시)을 불러오거나 관문·트리거·순위·청산·비중 블록을 켜고 끄며 전략을 만들고 바로 백테스트합니다.
+- **파라미터 최적화**: 켜진 블록의 숫자 파라미터를 그리드/랜덤으로 탐색합니다. 선택은 **표본 내(IS)**로만 하고 **표본 외(OOS)**, **워크포워드**, **Deflated Sharpe Ratio**, **평탄도(이웃 평균)**로 확인합니다.
+- **실험 비교**: 저장한 실행의 누적수익을 겹쳐 보고 두 실행의 스펙 차이를 표로 봅니다.
+
+## 빠른 시작
+
+```bash
+pip install -r requirements.txt
+python scripts/make_sample_data.py        # 실데이터 없이 둘러보기용 합성 데이터 → data/sample
+streamlit run app.py
+```
+
+### 실데이터 연결 (DataGuide 엑셀)
+
+원자료는 저장소에 커밋하지 않습니다 (`data/`는 `.gitignore`). 로컬에서 변환하세요.
+
+```bash
+# KOSPI 상장폐지 포함 (시트: 종가·고가·저가·거래대금[·시가·업종명])
+python scripts/convert_dataguide.py \
+  --kospi 코스피_상폐포함_raw_20261111_1.xlsx 코스피_상폐포함_raw_20261111_2.xlsx 코스피_상폐포함_raw_20261111_3.xlsx \
+  --index 코스피_코스닥_지수_work.xlsx --name kospi_delisted
+
+# 시장 혼합 표본 (KRX300 등): KOSPI 코드 목록으로 시장 구분
+python scripts/convert_dataguide.py --krx300 krx300_팩터_raw_1.xlsx --index 코스피_코스닥_지수_work.xlsx \
+  --kospi-codes data/kospi_delisted/meta.parquet --name krx300
+```
+
+데이터 폴더는 사이드바에서 바꾸거나 환경변수 `PPL_DATA`로 지정합니다.
+
+### 표준 데이터셋 형식 (`data/<이름>/`)
+
+| 파일 | 내용 | 필수 |
+|---|---|---|
+| `C.parquet`, `H.parquet`, `L.parquet` | 수정 종가·고가·저가 (index=날짜, columns=종목코드) | ✔ |
+| `TV.parquet` | 거래대금 (**억원**) | ✔ |
+| `O.parquet` | 수정 시가 — 없으면 체결가가 (고+저+종)/3로 자동 대체 | |
+| `meta.parquet` | index=종목코드, columns=`name`, `market`(`KOSPI`/`KOSDAQ`) | ✔ |
+| `sector.parquet` | 업종명 (wide) — 업종 한도에 사용 | |
+| `index.parquet` | `KOSPI`·`KOSDAQ`(국면 판정 지수), `BENCH`(벤치마크, TR 권장) | ✔ |
+
+DataGuide가 아닌 소스(pykrx, KRX 등)도 이 형식으로만 저장하면 그대로 씁니다. **상장폐지 종목을 포함한 데이터**로만 절대 성과를 판단하세요.
+
+## 백테스트 규칙
+
+- 신호·청산은 t일 종가로 판정하고 t+1일에 체결합니다 (시가 또는 HLC3). 지표는 t일까지의 정보만 씁니다 (`tests/test_engine.py::test_no_lookahead`).
+- 거래대금 0인 날은 거래정지로 보고 체결을 이월합니다. 상한가 잠김(고가=저가, +29.5% 이상)은 매수 불가, 하한가 잠김은 매도 이월합니다.
+- 자료가 끊긴 종목(상장폐지)은 마지막 유효 종가로 청산합니다.
+- 비중은 진입 시점에 정하고 정기 리밸런싱은 하지 않습니다.
+- 비용: 편도 수수료, 매도 시 거래세(2026년 기준 KOSPI·KOSDAQ 모두 0.20%), 시장별 슬리피지.
+- Sharpe = 연환산 평균 ÷ 연환산 표준편차 (무위험수익률 0). 알파·베타는 벤치마크 일간 회귀.
+
+## 블록 카탈로그
+
+**관문 (GATES)**
+
+| 키 | 이름 | 설명 | 파라미터 (기본값) |
+|---|---|---|---|
+| `trend` | 장기 상승 추세 | P>MA장기, MA중기>MA장기, (선택) P>MA중기 | `ma_long`=200, `ma_mid`=50, `price_above_mid`=True |
+| `vol_cap` | 변동성 상한 | σn < 같은 시장 유니버스의 q분위 (극단 변동 종목 제외) | `n`=20, `q`=0.9 |
+| `no_chase` | 당일 급등 추격 금지 | 당일 수익률 < max_ret | `max_ret`=0.1 |
+| `ma_align` | 이동평균 정배열 | MA빠름 > MA중간 > MA느림 | `fast`=20, `mid`=60, `slow`=120 |
+| `momentum` | 최근 수익률 하한 | n일 수익률 > min_ret | `n`=60, `min_ret`=0.05 |
+| `near_high` | 52주 고가 근접 | P / n일 최고가 > min_ratio | `n`=252, `min_ratio`=0.85 |
+| `min_price` | 최저 주가 | P ≥ min_px 원 (동전주 제외) | `min_px`=1000 |
+| `uptrend_only_long` | 장기 추세 위 (역추세용) | P > MA n (상승 추세 안의 눌림만) | `n`=200 |
+
+**진입 트리거 (TRIGGERS)**
+
+| 키 | 이름 | 설명 | 파라미터 (기본값) |
+|---|---|---|---|
+| `breakout` | N일 신고가 돌파 + 거래대금 | P > 직전 n일 최고 종가, tv_lo < TV/TVMA < tv_hi | `n`=20, `tv_lo`=1.5, `tv_hi`=5.0 |
+| `breakout_confirm` | 돌파 후 안착 확인 | t-1 돌파(+거래대금 급증) → t 돌파선 위 & TV ≥ 20일 평균 | `n`=20, `tv_lo`=1.5, `tv_hi`=5.0 |
+| `volume_surge` | 거래대금 급증 | tv_lo < TV/TVMA < tv_hi, (선택) 양봉 | `tv_lo`=1.5, `tv_hi`=5.0, `require_up`=True |
+| `ma_cross` | 이동평균 골든크로스 | MA빠름이 MA느림을 오늘 상향 돌파 | `fast`=20, `slow`=60 |
+| `rsi_oversold` | RSI 과매도 (역추세) | RSI(n) < th | `n`=2, `th`=10.0 |
+| `zscore_low` | 볼린저 하단 이탈 (역추세) | (P−MA n)/σ < th | `n`=20, `th`=-2.0 |
+| `n_day_low` | N일 신저가 종가 (역추세) | P < 직전 n일 최저 종가 | `n`=5 |
+| `none` | 트리거 없음 (관문만) | 관문 통과 상태면 매일 후보 |  |
+
+**순위 요인 (RANK_FACTORS)**
+
+| 키 | 이름 | 기본 기간 |
+|---|---|---|
+| `near_high` | 52주 고가 근접도 | 252 |
+| `risk_adj_mom` | 위험조정 모멘텀 (n일) | 60 |
+| `mom` | 수익률 모멘텀 (n일) | 120 |
+| `low_vol` | 저변동성 (n일) | 60 |
+| `tv_ratio` | 거래대금 급증도 | 20 |
+| `oversold` | 과매도 깊이 (RSI 낮을수록) | 2 |
+| `liquidity` | 유동성 (20일 평균 거래대금) | 20 |
+| `m1_score` | 모델1 이진 점수 | 0 |
+
+**청산 (EXITS)**
+
+| 키 | 이름 | 설명 | 파라미터 (기본값) |
+|---|---|---|---|
+| `ma_break` | 이동평균 이탈 | P < MA n | `n`=50 |
+| `trailing_atr` | 추적 손절 (ATR) | P < 보유 중 최고 종가 − k·ATR | `k`=2.5, `atr_n`=20 |
+| `fixed_stop_atr` | 고정 손절 (ATR) | P < 진입가 − k·ATR | `k`=2.0 |
+| `fixed_stop_pct` | 고정 손절 (%) | P < 진입가 × (1 − pct) | `pct`=0.08 |
+| `take_profit_pct` | 목표 수익 (%) | P > 진입가 × (1 + pct) | `pct`=0.2 |
+| `time_stop` | 보유 기간 상한 | 보유 거래일 ≥ days | `days`=60 |
+| `ma_revert` | 평균 회귀 도달 (역추세) | P > MA n | `n`=5 |
+| `rsi_above` | RSI 과열 (역추세) | RSI(n) > th | `n`=2, `th`=70.0 |
+| `ma_atr_band` | MA−k·ATR 이탈 | P < MA n − k·ATR20 | `n`=20, `k`=2.0 |
+| `m1_score_below` | 모델1 점수 하락 | 모델1 점수 < th | `th`=5 |
+
+### 새 블록 추가하기
+
+`ppl/strategy.py`에서 카탈로그에 메타데이터를 넣고 계산 함수에 분기를 추가하면, 대시보드 편집 화면과 최적화 파라미터 목록에 자동으로 나타납니다.
+
+```python
+# 1) 메타데이터: 파라미터 = (기본값, 최소, 최대, 단계)
+TRIGGERS["inside_day_break"] = dict(
+    label="인사이드데이 돌파", desc="전일 고저 범위 안에 갇힌 뒤 고가 돌파",
+    params=dict(lookback=(1, 1, 5, 1)))
+
+# 2) 계산 (_trigger 함수 안에 분기 추가) — t일까지의 정보만 사용
+if typ == "inside_day_break":
+    inside = (fs.H.shift(1) < fs.H.shift(2)) & (fs.L.shift(1) > fs.L.shift(2))
+    return inside & (C > fs.H.shift(1))
+```
+
+필요한 지표는 `ppl/features.py`의 `FeatureStore`에 캐시 메서드로 추가합니다.
+
+## 과최적화 방지 장치
+
+| 장치 | 위치 | 의미 |
+|---|---|---|
+| 표본 내/외 분리 | 기간 설정의 'IS 마지막 날' | 선택은 IS, 확인은 OOS |
+| Deflated Sharpe Ratio | 최적화 결과 상단 | 시도 횟수를 감안했을 때 IS 최고 조합의 Sharpe가 진짜 0보다 클 확률 (Bailey & López de Prado, 2014). 95% 미만이면 경고 |
+| 평탄도 | 최적화 표 | 격자상 이웃 조합 평균. 최고점보다 주변이 고르게 좋은 구간을 고르는 데 사용 |
+| IS–OOS 순위 상관 | 'IS vs OOS' 탭 | 낮거나 음수면 IS 순위가 표본 밖에서 유지되지 않음 |
+| 워크포워드 | '워크포워드' 탭 | 직전 N년 1위 조합을 다음 해에 쓰는 방식을 이어 붙인 성과 |
+
+## 검증
+
+```bash
+pytest -q          # 샘플 데이터로 엔진·룩어헤드·최적화·각 페이지 실행 확인 (GitHub Actions에서도 실행)
+```
+
+KOSPI 상장폐지 포함 전 종목(2016-12 ~ 2026-11, HLC3 체결, 기준 비용)으로 프리셋을 돌린 결과입니다.
+
+| 프리셋 | CAGR | Sharpe | MDD | 평균 노출 | 연간 거래 |
+|---|---|---|---|---|---|
+| v3 추세추종 (최종안) | 12.9% | 0.92 | −16.5% | 49% | 176 |
+| 모델2 (원문) | 9.2% | 0.63 | −21.7% | 48% | 310 |
+| 모델1 (원문 최종 권장안) | 7.0% | 0.49 | −32.8% | 60% | 367 |
+| 역추세 예시 | −8.8% | −0.44 | −62.0% | 47% | 578 |
+
+- 모델1·모델2 프리셋은 블록 조합으로 옮긴 **근사**입니다 (모델2 순위는 유동성, 모델1 고정손절은 진입 시점 ATR 기준).
+- 역추세 예시는 **나쁜 예**로 남겼습니다. 비용 0이면 CAGR +1.8%로, 신호 우위가 왕복 비용보다 작습니다.
+
+## 구조
+
+```
+app.py                    홈
+pages/1_데이터.py          데이터셋 요약·유니버스 크기·지수
+pages/2_전략_백테스트.py    전략 편집기 + 백테스트 결과
+pages/3_파라미터_최적화.py   그리드/랜덤 탐색, 지형도, IS vs OOS, 워크포워드, DSR
+pages/4_실험_비교.py        저장한 실행 비교
+ppl/data.py               데이터셋 로딩·표준 형식·합성 샘플
+ppl/features.py           지표 캐시 (MA, ATR, σ, RSI, 신고가, 거래대금 비율 등)
+ppl/strategy.py           블록 카탈로그·스펙·신호 생성
+ppl/engine.py             일간 이벤트 백테스트 엔진
+ppl/metrics.py            성과 지표·DSR
+ppl/optimize.py           탐색·평탄도·워크포워드
+ppl/presets.py            기본 프리셋·전략 JSON 저장/불러오기
+ppl/registry.py           실험 기록 (experiments/)
+scripts/                  DataGuide 변환, 샘플 데이터 생성
+```
+
+전략은 `strategies/*.json`, 실험 기록은 `experiments/`에 저장됩니다. 전략 JSON은 커밋해 공유하고, 실험 기록은 로컬에 둡니다(`.gitignore`).
