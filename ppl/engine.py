@@ -28,7 +28,7 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
     Cff = C.ffill().values
     Hv, Lv = fs.H.values, fs.L.values
     use_open = xc.get("price", "O") == "O" and fs.O is not None
-    Pex = (fs.O if use_open else fs.HLC3).values
+    Pex = (fs.O.fillna(fs.HLC3) if use_open else fs.HLC3).values   # 시가 없는 종목·날짜는 HLC3로 대체
     TRD = fs.tradable.values
     ATR20 = fs.atr(20).values
     tr_on = ex["trailing_atr"]["on"]

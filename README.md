@@ -41,6 +41,30 @@ python scripts/convert_dataguide.py --krx300 krx300_팩터_raw_1.xlsx --index �
   --kospi-codes data/kospi_delisted/meta.parquet --name krx300
 ```
 
+### 실데이터 연결 (KRX 직접 수집 · 상장폐지 포함)
+
+프로젝트 수집 노트북은 '기준일 하루의 종목 목록'으로 과거를 받기 때문에 그 전에 상장폐지된 종목이 빠집니다.
+`scripts/collect_krx.py`는 **거래일마다 그날 상장돼 있던 전 종목 시세**를 받아 이어 붙이므로 상장폐지 종목이 자연히 포함됩니다.
+
+```bash
+pip install pykrx==1.2.9 requests tzdata
+# 0) 최근 5거래일로 로그인·응답 확인 (KRX Data Marketplace 본인 계정 입력)
+python scripts/collect_krx.py --markets KOSDAQ --trial 5 --name kq_trial
+# 1) KOSDAQ 전 기간 (2015-12-30~), 월초 업종·종목명 포함, 벤치마크(TR)는 기존 데이터셋에서
+python scripts/collect_krx.py --markets KOSDAQ --sector --index-from data/kospi_delisted --name kosdaq_krx
+# 2) 기존 DataGuide KOSPI에 KOSDAQ을 합친 데이터셋
+python scripts/collect_krx.py --markets KOSDAQ --sector --merge-with data/kospi_delisted --name kospi_kosdaq
+# 3) KOSPI도 KRX로 받아(시가 포함) DataGuide 수정주가와 대조
+python scripts/collect_krx.py --markets KOSPI --sector --validate-with data/kospi_delisted --name kospi_krx
+```
+
+- **수정주가 만드는 법:** KRX 등락률은 거래소가 권리 변동(분할·병합·증자·감자)을 반영해 정한 *기준가* 대비 수익률입니다.
+  `기준가 = 종가 ÷ (1+등락률)`이 직전 종가와 1% 넘게 다르면 권리 변동일로 보고 그 이전 가격을 조정합니다.
+  조정한 날과 계수는 `data/<이름>/corporate_actions.csv`에 남습니다. 현금배당은 반영하지 않습니다 (가격수익률).
+- **시간:** 거래일 약 2,700일 × 시장당 1회 조회. 시장당 대략 30~60분. 받은 날짜는 `krx_cache/`에 저장돼 중단 후 재실행하면 이어받습니다.
+- **제외:** 스팩(종목명에 '스팩')은 기본 제외 (`--keep-spac`로 포함). 우선주는 앱의 '보통주만' 옵션으로 거릅니다.
+- **확인 권장:** `--validate-with`로 DataGuide KOSPI와 일간 수익률을 대조해 불일치 비율을 보세요.
+
 데이터 폴더는 사이드바에서 바꾸거나 환경변수 `PPL_DATA`로 지정합니다.
 
 ### 표준 데이터셋 형식 (`data/<이름>/`)

@@ -78,6 +78,11 @@ python scripts/convert_dataguide.py --kospi 코스피_상폐포함_raw_1.xlsx �
     --index 코스피_코스닥_지수_work.xlsx --name kospi_delisted
 python scripts/convert_dataguide.py --kosdaq 코스닥_상폐포함_raw_*.xlsx --index 코스피_코스닥_지수_work.xlsx --name kosdaq_delisted
 ```
+**KRX 직접 수집 (상장폐지 포함, 본인 KRX 계정 필요)**
+```bash
+python scripts/collect_krx.py --markets KOSDAQ --trial 5 --name kq_trial          # 먼저 시험
+python scripts/collect_krx.py --markets KOSDAQ --sector --merge-with data/kospi_delisted --name kospi_kosdaq
+```
 **다른 소스**는 README의 '표준 데이터셋 형식'대로 parquet를 만들어 `data/<이름>/`에 두면 됩니다.
 """)
 if st.button("합성 샘플 데이터셋 만들기 (data/sample)"):
