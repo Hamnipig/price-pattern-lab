@@ -1,4 +1,4 @@
-import os
+import io, os, zipfile
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -45,7 +45,32 @@ else:
     st.plotly_chart(fig, width="stretch")
 
 st.divider()
-st.subheader("데이터 추가")
+st.subheader("데이터셋 올리기 (웹 배포용)")
+st.markdown("PC에서 `scripts/convert_dataguide.py`로 만든 데이터셋 폴더(`C.parquet`, `meta.parquet` … 이 들어 있는 폴더)를 "
+            "**zip으로 압축해** 올립니다. 올린 데이터는 이 앱 서버의 임시 저장소에만 들어가며, 서버가 재시작되면 사라집니다.")
+up = st.file_uploader("데이터셋 zip", type="zip")
+if up is not None and st.button("이 zip을 데이터셋으로 등록"):
+    with zipfile.ZipFile(io.BytesIO(up.getvalue())) as z:
+        members = [m for m in z.namelist() if not m.endswith("/") and "__MACOSX" not in m]
+        cfiles = [m for m in members if os.path.basename(m) == "C.parquet"]
+        if not cfiles:
+            st.error("zip 안에 C.parquet가 없습니다.")
+        else:
+            root = os.path.dirname(cfiles[0])
+            name = os.path.basename(root) or os.path.splitext(up.name)[0]
+            dest = os.path.join(st.session_state["data_dir"], name)
+            os.makedirs(dest, exist_ok=True)
+            for m in members:
+                if os.path.dirname(m) == root and m.endswith(".parquet"):
+                    with open(os.path.join(dest, os.path.basename(m)), "wb") as f:
+                        f.write(z.read(m))
+            st.cache_resource.clear()
+            st.session_state["dataset"] = name
+            st.success(f"'{name}' 데이터셋을 등록했습니다.")
+            st.rerun()
+
+st.divider()
+st.subheader("데이터 추가 (로컬)")
 st.markdown("""
 **DataGuide 엑셀 변환** (상장폐지 포함 시계열 권장)
 ```bash

@@ -44,7 +44,15 @@ def sidebar_dataset():
         ss["data_dir"] = st.text_input("데이터 폴더", ss["data_dir"], help="환경변수 PPL_DATA로 기본값 지정")
         names = list_datasets(ss["data_dir"])
         if not names:
-            st.warning("데이터셋이 없습니다. '데이터' 페이지에서 샘플을 만들거나 변환 스크립트를 실행하세요.")
+            # 웹 배포(Streamlit Cloud) 첫 실행 등 데이터가 없을 때: 합성 샘플을 자동 생성
+            try:
+                with st.spinner("데이터셋이 없어 합성 샘플 데이터를 만드는 중…"):
+                    save_dataset(make_sample_dataset(), ss["data_dir"])
+                names = list_datasets(ss["data_dir"])
+            except OSError:
+                names = []
+        if not names:
+            st.warning("데이터셋이 없습니다. '데이터' 페이지에서 데이터셋 zip을 올리세요.")
             return None
         if ss["dataset"] not in names:
             ss["dataset"] = names[0]

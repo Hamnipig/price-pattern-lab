@@ -4,3 +4,4 @@ base = "light"
 
 [server]
 headless = true
+maxUploadSize = 300

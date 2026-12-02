@@ -6,7 +6,17 @@
 - **파라미터 최적화**: 켜진 블록의 숫자 파라미터를 그리드/랜덤으로 탐색합니다. 선택은 **표본 내(IS)**로만 하고 **표본 외(OOS)**, **워크포워드**, **Deflated Sharpe Ratio**, **평탄도(이웃 평균)**로 확인합니다.
 - **실험 비교**: 저장한 실행의 누적수익을 겹쳐 보고 두 실행의 스펙 차이를 표로 봅니다.
 
-## 빠른 시작
+## 웹에서 보기 (Streamlit Community Cloud)
+
+GitHub는 코드만 보관하므로, 화면 링크는 Streamlit Community Cloud에 배포해야 생깁니다 (무료).
+
+1. https://share.streamlit.io 에 GitHub 계정으로 로그인 → **Create app** → *Deploy a public app from GitHub*
+2. Repository `Hamnipig/price-pattern-lab`, Branch `main`, Main file path `app.py` → **Deploy**
+3. 몇 분 뒤 `https://<이름>.streamlit.app` 링크가 생깁니다. 저장소가 Private이면 앱도 기본으로 본인만 볼 수 있고, Settings → Sharing에서 볼 사람을 초대합니다.
+
+배포된 앱은 처음에 **합성 샘플 데이터**로 뜹니다. 실데이터는 '데이터' 페이지에서 변환한 데이터셋 폴더를 zip으로 올리면 그 세션 동안 쓸 수 있습니다 (서버 재시작 시 사라짐). 데이터 제공사 약관상 외부 서버 업로드가 어려우면 로컬 실행(`streamlit run app.py` → http://localhost:8501)을 쓰세요.
+
+## 빠른 시작 (로컬)
 
 ```bash
 pip install -r requirements.txt

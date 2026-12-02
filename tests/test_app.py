@@ -25,3 +25,12 @@ def test_backtest_button(sample_dir, monkeypatch):
     btn.click().run()
     assert not at.exception, at.exception
     assert "last" in at.session_state
+
+
+def test_auto_sample_when_empty(tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "app.py"), default_timeout=300)
+    at.session_state["data_dir"] = str(tmp_path / "empty")
+    at.run()
+    assert not at.exception, at.exception
+    assert os.path.isfile(tmp_path / "empty" / "sample" / "C.parquet")
