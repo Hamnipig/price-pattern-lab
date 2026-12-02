@@ -1,5 +1,7 @@
 # Price Pattern Lab
 
+**대시보드: https://price-pattern-lab-ithn8it6prjgftqejdhd88.streamlit.app/**  (Streamlit Community Cloud, `main` 브랜치에 push하면 자동 재배포)
+
 가격·거래대금 기반 **주가 패턴 퀀트 모델**을 블록 단위로 조립하고, 한국 주식 데이터로 백테스트하고, 과최적화를 경계하면서 파라미터를 탐색하기 위한 Streamlit 대시보드입니다.
 
 - **전략 백테스트**: 프리셋(v3 추세추종, 모델1·모델2 원문, 역추세 예시)을 불러오거나 관문·트리거·순위·청산·비중 블록을 켜고 끄며 전략을 만들고 바로 백테스트합니다.
