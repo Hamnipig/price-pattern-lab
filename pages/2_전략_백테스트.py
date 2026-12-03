@@ -55,7 +55,7 @@ with right:
     st.subheader(sp["name"])
     st.caption(f"{last['dataset']} · {res.index[0].date()} ~ {res.index[-1].date()} · 체결가 {res.attrs['exec_price']} · "
                f"진입 신호 {last['n_signals']:,}건 · 누적 비용 NAV의 {res.attrs['cost_paid']:.1%}"
-               + (f" (차입이자 {res.attrs['borrow_paid']:.1%} 포함)" if res.attrs.get("borrow_paid") else ""))
+               + (f" (차입이자 {res.attrs['borrow_paid']:.1%} 포함)" if res.attrs.get("borrow_paid", 0) >= 0.0005 else ""))
     metric_cards(full, bst)
     st.plotly_chart(equity_chart(res.nav, bench, res.gross, sp["period"].get("is_end")), width="stretch")
 
