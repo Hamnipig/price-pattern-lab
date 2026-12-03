@@ -398,15 +398,17 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
     if u.get("common_only", True):
         base &= fs.is_common
     if u.get("markets"):                                      # 시장 선택을 먼저 (순위는 선택한 시장 안에서)
-        if fs.ds.MKT is not None:                             # 시점별 소속 시장 (시장 이전 종목은 그날 시장 기준)
+        mkt_pit = getattr(fs.ds, "MKT", None)
+        if mkt_pit is not None:                             # 시점별 소속 시장 (시장 이전 종목은 그날 시장 기준)
             codes = [c for m, c in (("KOSPI", 1), ("KOSDAQ", 2)) if m in u["markets"]]
-            base &= fs.ds.MKT.reindex_like(C).isin(codes)
+            base &= mkt_pit.reindex_like(C).isin(codes)
         else:
             allowed = fs.market.isin(u["markets"])
             base &= pd.DataFrame(np.repeat(allowed.values[None, :], len(C), 0), index=C.index, columns=C.columns)
     pre = base
-    if u.get("top_cap") and fs.ds.CAP is not None:          # 전일(t−1) 시가총액 상위 N
-        rk = fs.ds.CAP.where(pre).rank(axis=1, ascending=False)
+    cap = getattr(fs.ds, "CAP", None)
+    if u.get("top_cap") and cap is not None:          # 전일(t−1) 시가총액 상위 N
+        rk = cap.where(pre).rank(axis=1, ascending=False)
         base = base & (rk.shift(1) <= u["top_cap"]).fillna(False)
     if u.get("top_tv"):                                       # 전일(t−1) 20일 평균 거래대금 상위 N (시총 순위와 독립 → 교집합)
         rk = fs.tvma(20).where(pre).rank(axis=1, ascending=False)

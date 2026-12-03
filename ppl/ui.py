@@ -32,9 +32,25 @@ def set_spec(spec):
     st.session_state["spec_ver"] += 1
 
 
+CACHE_SCHEMA = 2          # Dataset·FeatureStore 구조가 바뀌면 올린다 (서버에 남은 예전 캐시 무효화)
+
+
+def _data_signature(data_dir: str, name: str) -> tuple:
+    """데이터 폴더 파일 이름·수정 시각 — 데이터를 다시 만들면 캐시도 새로 만든다."""
+    p = os.path.join(data_dir, name)
+    try:
+        return tuple(sorted((f, int(os.path.getmtime(os.path.join(p, f)))) for f in os.listdir(p) if f.endswith(".parquet")))
+    except OSError:
+        return ()
+
+
 @st.cache_resource(show_spinner="데이터와 지표 캐시를 준비하는 중…", max_entries=1)   # 메모리 보호: 한 번에 데이터셋 1개만
-def get_store(data_dir: str, name: str) -> FeatureStore:
+def _store(data_dir: str, name: str, sig: tuple, schema: int) -> FeatureStore:
     return FeatureStore(load_dataset(name, data_dir))
+
+
+def get_store(data_dir: str, name: str) -> FeatureStore:
+    return _store(data_dir, name, _data_signature(data_dir, name), CACHE_SCHEMA)
 
 
 def sidebar_dataset():
@@ -44,6 +60,16 @@ def sidebar_dataset():
         st.markdown("### 데이터셋")
         ss["data_dir"] = st.text_input("데이터 폴더", ss["data_dir"], help="환경변수 PPL_DATA로 기본값 지정")
         names = list_datasets(ss["data_dir"])
+        web = os.path.join(ss["data_dir"], "krx_marcap")
+        if "krx_marcap" in names and os.environ.get("PPL_AUTO_MARCAP", "1") != "0" and not all(
+                os.path.isfile(os.path.join(web, f)) for f in ("CAP.parquet", "MKT.parquet")):
+            # 예전 형식(시가총액·시점별 시장 없음) 웹 데이터셋 → 새 형식으로 다시 만든다
+            try:
+                from .marcap import ensure_web_dataset
+                with st.spinner("데이터 형식이 바뀌어 marcap 데이터셋을 다시 만드는 중… (한 번만, 1~2분)"):
+                    ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
+            except Exception as e:
+                st.warning(f"데이터셋 갱신 실패({type(e).__name__}). 시가총액·시점별 시장 없이 계속합니다.")
         if not names:
             # 데이터가 없을 때(웹 첫 실행·잠자기 후 재시작): 공개 marcap으로 KOSPI 데이터셋을 자동 생성
             try:
