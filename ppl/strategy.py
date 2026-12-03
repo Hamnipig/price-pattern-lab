@@ -42,11 +42,16 @@ GATES = {
     "rel_strength": dict(label="상대강도 상위 N (Skip-1M 모멘텀)", desc="전일(t−1) 기준 C(t−skip)/C(t−n)−1 순위가 유니버스 상위 top 안",
                          params=dict(n=(252, 60, 252, 21), skip=(21, 0, 63, 1), top=(60, 10, 300, 10))),
     "ema_trend": dict(label="EMA 추세", desc="P > EMA n (지연이 짧은 지수이동평균)", params=dict(n=(50, 5, 250, 5))),
+    "abs_trend": dict(label="절대추세 3조건 (강의 6·7강)", desc="MA빠름 > MA느림 & MA빠름 전일 대비 상승 & MA느림 전일 대비 상승",
+                      params=dict(fast=(20, 5, 60, 5), slow=(40, 10, 120, 5))),
+    "day_return_band": dict(label="신호일 상승률 구간 (Quality·Power·Impulse 분류)",
+                            desc="lo < R ≤ hi (lo_incl·hi_incl로 경계 포함 여부). 예: Quality R ≤ 5%, Power 5% < R < 10%, Impulse R ≥ 10%",
+                            params=dict(lo=(-1.0, -1.0, 0.3, 0.01), hi=(0.05, 0.0, 10.0, 0.01), lo_incl=(False,), hi_incl=(True,))),
 }
 
 TRIGGERS = {
-    "breakout": dict(label="N일 신고가 돌파 + 거래대금", desc="P > 직전 n일 최고 종가(또는 고가: use_high), tv_lo < TV/TVMA < tv_hi (tv_lo=0이면 거래대금 조건 없음)",
-                     params=dict(n=(20, 5, 120, 5), tv_lo=(1.5, 0.0, 5.0, 0.1), tv_hi=(5.0, 1.5, 1e9, 0.5), use_high=(False,))),
+    "breakout": dict(label="N일 신고가 돌파 + 거래대금", desc="P > 직전 n일 최고 종가(또는 고가: use_high), tv_lo < TV/TVMA < tv_hi (tv_lo=0이면 거래대금 조건 없음, tv_prev=전일까지 20일 평균 대비)",
+                     params=dict(n=(20, 5, 120, 5), tv_lo=(1.5, 0.0, 5.0, 0.1), tv_hi=(5.0, 1.5, 1e9, 0.5), use_high=(False,), tv_prev=(False,))),
     "breakout_confirm": dict(label="돌파 후 안착 확인", desc="t-1 돌파(+거래대금 급증) → t 돌파선 위 & TV ≥ 20일 평균",
                              params=dict(n=(20, 5, 120, 5), tv_lo=(1.5, 0.0, 5.0, 0.1), tv_hi=(5.0, 1.5, 50.0, 0.5))),
     "volume_surge": dict(label="거래대금 급증", desc="tv_lo < TV/TVMA < tv_hi, (선택) 양봉",
@@ -71,6 +76,7 @@ RANK_FACTORS = {
     "oversold": dict(label="과매도 깊이 (RSI 낮을수록)", n=2),
     "liquidity": dict(label="유동성 (20일 평균 거래대금)", n=20),
     "m1_score": dict(label="모델1 이진 점수", n=0),
+    "mom_skip": dict(label="12-1 모멘텀 (최근 1개월 제외)", n=252),
 }
 
 EXITS = {
@@ -85,6 +91,8 @@ EXITS = {
     "rsi_above": dict(label="RSI 과열 (역추세)", desc="RSI(n) > th", params=dict(n=(2, 2, 14, 1), th=(70.0, 50.0, 95.0, 1.0))),
     "ma_atr_band": dict(label="MA−k·ATR 이탈", desc="P < MA n − k·ATR20", params=dict(n=(20, 5, 100, 5), k=(2.0, 0.5, 5.0, 0.25))),
     "m1_score_below": dict(label="모델1 점수 하락", desc="모델1 점수 < th", params=dict(th=(5, 1, 9, 1))),
+    "trend_break": dict(label="추세 이탈 (절대추세 3조건 미충족)", desc="MA빠름>MA느림·두 선 상승 중 하나라도 깨지면 청산 (강의 6·7강)",
+                        params=dict(fast=(20, 5, 60, 5), slow=(40, 10, 120, 5))),
 }
 
 MARKETS = ("KOSPI", "KOSDAQ")
@@ -105,7 +113,7 @@ DEFAULT_BREADTH = {"on": False, "kind": "trend", "fast": 20, "slow": 40, "ma_n":
 def default_spec(name="새 전략"):
     return {
         "name": name,
-        "universe": {"tv_min_eok": 50.0, "common_only": True, "exclude_admin": True},
+        "universe": {"tv_min_eok": 50.0, "common_only": True, "exclude_admin": True, "top_cap": 0, "top_tv": 0, "exclude": []},
         "regime": {"on": True, "ma": 200, "source": "own"},
         "breadth": dict(DEFAULT_BREADTH),
         "gates": {"ALL": {k: {"on": False, **{p: v[0] for p, v in m["params"].items()}} for k, m in GATES.items()},
@@ -114,11 +122,12 @@ def default_spec(name="새 전략"):
         "rank": {"weights": {"near_high": 0.5, "risk_adj_mom": 0.5}, "params": {k: v["n"] for k, v in RANK_FACTORS.items()}},
         "exits": {k: {"on": False, **{p: v[0] for p, v in m["params"].items()}} for k, m in EXITS.items()},
         "sizing": {"method": "risk", "risk_per_trade": 0.0025, "stop_k": 2.5, "w_cap": 0.05, "w_equal": 0.02,
-                   "atr_target": 0.005},
+                   "atr_target": 0.005, "nav_pct": 0.04, "scale": 1.0},
+        "pyramid": {"on": False, "min_days": 10, "lookback": 10, "use_high": True, "add_frac": 0.5, "max_adds": 1},
         "portfolio": {"max_pos": 30, "max_gross": 1.0, "kosdaq_cap": 0.4, "sector_max": 3},
         "execution": {"price": "O", "gap_max": 0.07, "limit": 0.295},
         "costs": {"commission": 0.00015, "tax_KOSPI": 0.0020, "tax_KOSDAQ": 0.0020,
-                  "slip_KOSPI": 0.00075, "slip_KOSDAQ": 0.0015},
+                  "slip_KOSPI": 0.00075, "slip_KOSDAQ": 0.0015, "borrow_rate": 0.04},
         "period": {"start": "2016-12-01", "end": None, "is_end": "2021-12-31"},
     }
 
@@ -181,6 +190,17 @@ def tunable_params(spec) -> dict:
         out["sizing.risk_per_trade"] = (s["risk_per_trade"], 0.001, 0.01, 0.0005)
         out["sizing.w_cap"] = (s["w_cap"], 0.01, 0.2, 0.01)
     out["portfolio.max_pos"] = (spec["portfolio"]["max_pos"], 5, 100, 5)
+    if s["method"] == "nav_pct":
+        out["sizing.nav_pct"] = (s.get("nav_pct", 0.04), 0.01, 0.5, 0.01)
+    out["sizing.scale"] = (s.get("scale", 1.0), 0.25, 3.0, 0.05)
+    if spec.get("pyramid", {}).get("on"):
+        out["pyramid.min_days"] = (spec["pyramid"]["min_days"], 1, 60, 1)
+        out["pyramid.add_frac"] = (spec["pyramid"]["add_frac"], 0.1, 1.0, 0.1)
+    u = spec["universe"]
+    if u.get("top_cap"):
+        out["universe.top_cap"] = (u["top_cap"], 50, 1000, 50)
+    if u.get("top_tv"):
+        out["universe.top_tv"] = (u["top_tv"], 50, 1000, 50)
     return out
 
 
@@ -225,14 +245,26 @@ def _gate(fs: FeatureStore, k, p, base):
         return r.shift(1) <= p["top"]                       # 필터는 t−1 확정
     if k == "ema_trend":
         return C > fs.ema(int(p["n"]))
+    if k == "abs_trend":
+        return abs_trend(fs, int(p["fast"]), int(p["slow"]))
+    if k == "day_return_band":
+        R = fs.R
+        lo_ok = (R >= p["lo"]) if p.get("lo_incl") else (R > p["lo"])
+        hi_ok = (R <= p["hi"]) if p.get("hi_incl", True) else (R < p["hi"])
+        return lo_ok & hi_ok
     raise KeyError(k)
+
+
+def abs_trend(fs: FeatureStore, fast=20, slow=40):
+    mf, ms = fs.ma(fast), fs.ma(slow)
+    return (mf > ms) & (mf > mf.shift(1)) & (ms > ms.shift(1))
 
 
 def _trigger(fs: FeatureStore, t):
     C, typ = fs.C, t["type"]
     if typ in ("breakout", "breakout_confirm"):
         n = int(t["n"])
-        tvr = fs.tv_ratio(20)
+        tvr = (fs.TV / fs.tvma(20).shift(1)) if t.get("tv_prev") else fs.tv_ratio(20)
         surge = (tvr > t["tv_lo"]) & (tvr < t["tv_hi"])
         if t.get("tv_lo", 0) <= 0:
             surge = pd.DataFrame(True, index=C.index, columns=C.columns)
@@ -291,6 +323,8 @@ def _factor(fs: FeatureStore, k, n):
         return fs.tvma(int(n))
     if k == "m1_score":
         return m1_score(fs)
+    if k == "mom_skip":
+        return fs.mom_skip(int(n), 21)
     raise KeyError(k)
 
 
@@ -363,9 +397,24 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
     base = (fs.tvma(20) >= u["tv_min_eok"]) & fs.tradable
     if u.get("common_only", True):
         base &= fs.is_common
-    if u.get("markets"):
-        allowed = fs.market.isin(u["markets"])
-        base &= pd.DataFrame(np.repeat(allowed.values[None, :], len(C), 0), index=C.index, columns=C.columns)
+    if u.get("markets"):                                      # 시장 선택을 먼저 (순위는 선택한 시장 안에서)
+        if fs.ds.MKT is not None:                             # 시점별 소속 시장 (시장 이전 종목은 그날 시장 기준)
+            codes = [c for m, c in (("KOSPI", 1), ("KOSDAQ", 2)) if m in u["markets"]]
+            base &= fs.ds.MKT.reindex_like(C).isin(codes)
+        else:
+            allowed = fs.market.isin(u["markets"])
+            base &= pd.DataFrame(np.repeat(allowed.values[None, :], len(C), 0), index=C.index, columns=C.columns)
+    pre = base
+    if u.get("top_cap") and fs.ds.CAP is not None:          # 전일(t−1) 시가총액 상위 N
+        rk = fs.ds.CAP.where(pre).rank(axis=1, ascending=False)
+        base = base & (rk.shift(1) <= u["top_cap"]).fillna(False)
+    if u.get("top_tv"):                                       # 전일(t−1) 20일 평균 거래대금 상위 N (시총 순위와 독립 → 교집합)
+        rk = fs.tvma(20).where(pre).rank(axis=1, ascending=False)
+        base = base & (rk.shift(1) <= u["top_tv"]).fillna(False)
+    if u.get("exclude"):
+        ex_cols = [c for c in u["exclude"] if c in C.columns]
+        if ex_cols:
+            base.loc[:, ex_cols] = False
     if u.get("exclude_admin", True) and fs.ds.admin is not None:
         base &= ~fs.ds.admin.fillna(False).astype(bool)
     gate_all = pd.DataFrame(True, index=C.index, columns=C.columns)
@@ -404,6 +453,8 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
         st |= C < fs.ma(int(ex["ma_atr_band"]["n"])) - ex["ma_atr_band"]["k"] * fs.atr(20)
     if ex["m1_score_below"]["on"]:
         st |= m1_score(fs) < ex["m1_score_below"]["th"]
+    if ex.get("trend_break", {}).get("on"):
+        st |= ~abs_trend(fs, int(ex["trend_break"]["fast"]), int(ex["trend_break"]["slow"]))
     regime = regime_mask(fs, spec)
     expo = brv = None
     if spec.get("breadth", {}).get("on"):

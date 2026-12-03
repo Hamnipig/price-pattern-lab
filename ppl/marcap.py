@@ -64,6 +64,8 @@ def _read_year(path, allowed, start, end):
     dept = df["Dept"].astype(str)
     df["_admin"] = dept.str.contains("관리종목|투자주의환기", na=False)
     wide["ADMIN"] = df.pivot(index="Date", columns="Code", values="_admin").fillna(False).astype(bool)
+    df["_mkt"] = df["Market"].astype(str).map(lambda m: 2 if m.startswith("KOSDAQ") else (1 if m == "KOSPI" else 0)).astype("int8")
+    wide["MKT"] = df.pivot(index="Date", columns="Code", values="_mkt").astype("float32")
     names = df.groupby("Code", observed=True)["Name"].last().astype(str)
     mk = df.groupby(["Code", "Market"], observed=True).size()
     spac = set(df.loc[df["Name"].astype(str).str.contains("스팩") | dept.str.contains("SPAC", na=False), "Code"])
@@ -142,8 +144,11 @@ def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2
                 log(f"지수 {c}: {lastd.date()} 이후 {len(after)}일은 marcap 시가총액 가중 수익률로 이어 붙임")
             index[c] = out
     del capw, R_all
+    cap_eok = (wide.pop("CAP") / 1e8).astype("float32")      # 원 → 억원
     ds = Dataset(name=name, C=adj["C"][keep], H=adj["H"][keep], L=adj["L"][keep], O=adj["O"][keep],
-                 TV=adj["TV"][keep], meta=meta, index=index, admin=wide["ADMIN"].reindex(index=C.index)[keep].fillna(False))
+                 TV=adj["TV"][keep], meta=meta, index=index, admin=wide["ADMIN"].reindex(index=C.index)[keep].fillna(False),
+                 CAP=cap_eok.reindex(index=C.index)[keep],
+                 MKT=wide["MKT"].reindex(index=C.index)[keep].astype("float32"))
     ds.notes["source"] = "FinanceData/marcap"
     return ds, events[events.code.isin(keep)], len(spac)
 
@@ -151,7 +156,9 @@ def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2
 def ensure_web_dataset(data_dir, name="krx_marcap", markets=("KOSPI", "KOSDAQ"), start="2015-12-01", refresh=False, log=print):
     """데이터 폴더에 name 데이터셋이 없거나 refresh면 marcap을 받아 만든다. 만든 폴더 경로를 반환."""
     p = os.path.join(data_dir, name)
-    if os.path.isfile(os.path.join(p, "C.parquet")) and not refresh:
+    # 시가총액(CAP)·시점별 시장(MKT) 패널이 없는 예전 형식이면 다시 만든다 (시총 상위 N 유니버스·지수 가중에 필요)
+    if os.path.isfile(os.path.join(p, "C.parquet")) and os.path.isfile(os.path.join(p, "CAP.parquet")) \
+            and os.path.isfile(os.path.join(p, "MKT.parquet")) and not refresh:
         return p
     years = range(pd.Timestamp(start).year, pd.Timestamp.today().year + 1)
     paths = download_years(years, os.path.join(data_dir, "_marcap_cache"), refresh_current=True, log=log)

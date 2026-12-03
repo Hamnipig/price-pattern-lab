@@ -14,7 +14,8 @@ from .presets import BUILTIN, list_user_strategies, load_strategy
 
 ACCENT = "#2f6fdf"
 GREY = "#8a8f98"
-FMT_PCT = {"CAGR", "변동성", "MDD", "벤치 CAGR", "연 알파", "평균 노출", "승률", "평균 이익", "평균 손실"}
+FMT_PCT = {"CAGR", "변동성", "MDD", "벤치 CAGR", "연 알파", "평균 노출", "승률", "평균 이익", "평균 손실",
+           "P80 노출", "최대 노출", "100% 초과일", "노출 환산 CAGR"}
 
 
 # ---------------------------------------------------------------- 상태
@@ -114,6 +115,15 @@ def strategy_editor(spec: dict, markets: list[str]):
                                                      key=k("mkts")) or None
         spec["universe"]["exclude_admin"] = c2.checkbox("관리종목·투자주의환기 제외", spec["universe"].get("exclude_admin", True),
                                                         key=k("admin"), help="데이터셋에 admin.parquet가 있을 때만 적용")
+        u = spec["universe"]
+        c5, c6, c7 = st.columns(3)
+        u["top_cap"] = int(c5.number_input("전일 시가총액 상위 N (0=미사용)", 0, 3000, int(u.get("top_cap") or 0), 50, key=k("tcap"),
+                                           help="t−1 시가총액 순위. 시가총액 자료(CAP)가 있는 데이터셋에서만 적용"))
+        u["top_tv"] = int(c6.number_input("전일 20일 평균 거래대금 상위 N (0=미사용)", 0, 3000, int(u.get("top_tv") or 0), 50, key=k("ttv"),
+                                          help="두 순위를 모두 쓰면 교집합 (강의: 시총300 ∩ 거래대금300)"))
+        ex_txt = c7.text_input("제외 종목코드 (쉼표 구분)", ", ".join(u.get("exclude") or []), key=k("excl"),
+                               help="강건성 점검용: 특정 종목을 유니버스에서 뺀다 (예: A006740)")
+        u["exclude"] = [x.strip() for x in ex_txt.split(",") if x.strip()]
         spec["regime"]["on"] = c3.checkbox("국면 필터 사용", spec["regime"]["on"], key=k("reg_on"),
                                            help="지수 종가 > N일 이동평균일 때만 신규 매수")
         spec["regime"]["ma"] = int(c4.number_input("국면 이동평균(일)", 20, 400, int(spec["regime"]["ma"]), 10, key=k("reg_ma")))
@@ -219,8 +229,9 @@ def strategy_editor(spec: dict, markets: list[str]):
 
     with st.expander("⑥ 비중 · 포트폴리오 한도", expanded=False):
         s, p = spec["sizing"], spec["portfolio"]
-        methods = ["risk", "atr_inverse", "equal"]
-        lab = {"risk": "위험예산 (손절폭 기준)", "atr_inverse": "ATR 역가중 (모델2 공식)", "equal": "동일 비중"}
+        methods = ["risk", "atr_inverse", "equal", "nav_pct"]
+        lab = {"risk": "위험예산 (손절폭 기준)", "atr_inverse": "ATR 역가중 (모델2 공식)", "equal": "동일 비중",
+               "nav_pct": "NAV 대비 고정 진입 (강의 Q·P·I)"}
         s["method"] = st.radio("비중 방식", methods, index=methods.index(s["method"]), format_func=lab.get,
                                horizontal=True, key=k("sz"))
         c = st.columns(4)
@@ -230,15 +241,32 @@ def strategy_editor(spec: dict, markets: list[str]):
             s["stop_k"] = c[1].number_input("손절폭 k (추적손절 꺼짐 시)", 0.5, 10.0, float(s.get("stop_k", 2.5)), 0.25, key=k("stopk"))
         elif s["method"] == "atr_inverse":
             s["atr_target"] = c[0].number_input("목표값 (w = 목표 ÷ ATR/P)", 0.0005, 0.05, float(s["atr_target"]), 0.0005, format="%.4f", key=k("atrt"))
+        elif s["method"] == "nav_pct":
+            s["nav_pct"] = c[0].number_input("1건당 진입 비중 (NAV 대비)", 0.005, 1.0, float(s.get("nav_pct", 0.04)), 0.0001, format="%.4f", key=k("navp"),
+                                             help="강의 GPT v2: Quality 24.76% · Power 19.57% · Impulse 17.51%")
         else:
             s["w_equal"] = c[0].number_input("종목 비중", 0.005, 0.5, float(s["w_equal"]), 0.005, key=k("weq"))
-        s["w_cap"] = c[2].number_input("종목 비중 상한", 0.005, 0.5, float(s["w_cap"]), 0.005, key=k("wcap"))
+        if s["method"] != "nav_pct":
+            s["w_cap"] = c[2].number_input("종목 비중 상한", 0.005, 0.5, float(s["w_cap"]), 0.005, key=k("wcap"))
+        s["scale"] = c[3].number_input("진입 비중 배수", 0.1, 5.0, float(s.get("scale", 1.0)), 0.01, key=k("scale"),
+                                       help="모든 진입 비중에 곱한다. '노출 맞추기' 도구가 이 값을 찾아 준다")
         c = st.columns(4)
         p["max_pos"] = int(c[0].number_input("최대 종목 수", 1, 200, int(p["max_pos"]), 1, key=k("mp")))
-        p["max_gross"] = c[1].number_input("총 노출 상한", 0.1, 1.0, float(p["max_gross"]), 0.05, key=k("mg"))
-        p["kosdaq_cap"] = c[2].number_input("KOSDAQ 합계 상한", 0.0, 1.0, float(p.get("kosdaq_cap", 1.0)), 0.05, key=k("kq"))
+        p["max_gross"] = c[1].number_input("총 노출 상한 (신규 매수 기준)", 0.1, 3.0, float(p["max_gross"]), 0.05, key=k("mg"),
+                                           help="1 초과면 차입 허용 (음수 현금에 차입금리 부과). 강의: 한도 200%")
+        p["kosdaq_cap"] = c[2].number_input("KOSDAQ 합계 상한", 0.0, 3.0, float(p.get("kosdaq_cap", 1.0)), 0.05, key=k("kq"))
         sm = c[3].number_input("업종당 최대 종목 (0=제한 없음)", 0, 50, int(p.get("sector_max") or 0), 1, key=k("sm"))
         p["sector_max"] = int(sm) or None
+        py = spec.setdefault("pyramid", {"on": False, "min_days": 10, "lookback": 10, "use_high": True, "add_frac": 0.5, "max_adds": 1})
+        py["on"] = st.checkbox("**피라미딩** (7·8강) — 보유 n일 이상 & 종가가 직전 m일 고가 돌파 시 원 진입의 일정 비율 추가", py.get("on", False), key=k("py"))
+        if py["on"]:
+            c = st.columns(5)
+            py["min_days"] = int(c[0].number_input("최소 보유일", 1, 120, int(py["min_days"]), 1, key=k("py_d")))
+            py["lookback"] = int(c[1].number_input("돌파 기준 기간", 2, 120, int(py["lookback"]), 1, key=k("py_l")))
+            py["use_high"] = c[2].checkbox("고가 기준 (끄면 종가)", py.get("use_high", True), key=k("py_h"))
+            py["add_frac"] = c[3].number_input("추가 비율 (원 진입 대비)", 0.1, 2.0, float(py["add_frac"]), 0.1, key=k("py_f"))
+            py["max_adds"] = int(c[4].number_input("최대 추가 횟수", 1, 5, int(py.get("max_adds", 1)), 1, key=k("py_n")))
+            st.caption("강의 설정: 10거래일 · 직전 10일 고가 · 50% · 1회, 평균 노출 유지를 위해 진입 비중 배수 0.87")
 
     with st.expander("⑦ 체결 · 비용 · 기간", expanded=False):
         x, co, per = spec["execution"], spec["costs"], spec["period"]
@@ -254,6 +282,8 @@ def strategy_editor(spec: dict, markets: list[str]):
         co["tax_KOSDAQ"] = c[2].number_input("매도세 KOSDAQ", 0.0, 0.01, float(co["tax_KOSDAQ"]), 0.0001, format="%.4f", key=k("tq"))
         co["slip_KOSPI"] = c[3].number_input("슬리피지 KOSPI(편도)", 0.0, 0.02, float(co["slip_KOSPI"]), 0.00025, format="%.5f", key=k("sk"))
         co["slip_KOSDAQ"] = c[4].number_input("슬리피지 KOSDAQ(편도)", 0.0, 0.02, float(co["slip_KOSDAQ"]), 0.00025, format="%.5f", key=k("sq"))
+        co["borrow_rate"] = st.number_input("차입금리 (연, 총 노출 100% 초과분)", 0.0, 0.2, float(co.get("borrow_rate", 0.04)), 0.005,
+                                            format="%.3f", key=k("brw"))
         c = st.columns(3)
         per["start"] = str(c[0].date_input("시작일", pd.Timestamp(per["start"]), key=k("st")))
         end_on = c[1].checkbox("종료일 지정", per.get("end") is not None, key=k("endon"))
@@ -287,9 +317,9 @@ def fmt_metrics(d: dict) -> dict:
 
 
 def metric_cards(st_: dict, bench_st: dict | None = None):
-    cols = st.columns(6)
+    cols = st.columns(7)
     items = [("CAGR", "연평균 수익률"), ("Sharpe", "Sharpe"), ("MDD", "최대낙폭"), ("연 알파", "연 알파"),
-             ("베타", "베타"), ("평균 노출", "평균 노출")]
+             ("베타", "베타"), ("평균 노출", "평균 노출"), ("P80 노출", "P80 노출")]
     f = fmt_metrics(st_)
     fb = fmt_metrics(bench_st or {})
     for c, (key, lab) in zip(cols, items):

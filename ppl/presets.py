@@ -93,12 +93,59 @@ def preset_mean_reversion():
     return s
 
 
+# ---------------------------------------------------------------- 강의 6·7강 GPT v2 잠정 확정 사양 (표 22)
+QPI = {
+    "Quality": dict(nav=0.2476, lo=-1.0, lo_incl=False, hi=0.05, hi_incl=True, tv=2.0, top=40),
+    "Power": dict(nav=0.1957, lo=0.05, lo_incl=False, hi=0.10, hi_incl=False, tv=2.0, top=40),
+    "Impulse": dict(nav=0.1751, lo=0.10, lo_incl=True, hi=10.0, hi_incl=True, tv=0.0, top=60),
+}
+
+
+def preset_qpi(kind="Quality"):
+    """유니버스 전일 시총300 ∩ 거래대금300(20일 평균) / Skip-1M 12M 모멘텀 상위 40(I 60, t−1) /
+    절대추세 3조건(MA20>MA40, 두 선 상승) + 직전 60일 고가 돌파 / 신호일 상승률 구간 + 거래대금 > 전일까지 20일 평균의 2배(I 없음) /
+    청산: 당일 ATR10×3 추적손절(하향 금지) OR 추세 이탈 / 익일 HLC3 체결, 매수 10bp·매도 30bp, 차입 연 4% /
+    진입 비중 NAV 대비 고정(Q 24.76%·P 19.57%·I 17.51%), 신규 매수 한도 200%."""
+    q = QPI[kind]
+    s = default_spec(f"강의 GPT v2 · {kind}")
+    s["universe"].update(tv_min_eok=0.0, top_cap=300, top_tv=300, common_only=True, exclude_admin=True,
+                         markets=["KOSPI"])          # 강의 연구 표본 = 코스피(상폐 포함). KOSDAQ 포함 시 성과가 크게 낮아짐
+    s["regime"]["on"] = False
+    s["gates"]["ALL"]["rel_strength"].update(on=True, n=252, skip=21, top=q["top"])
+    s["gates"]["ALL"]["abs_trend"].update(on=True, fast=20, slow=40)
+    s["gates"]["ALL"]["day_return_band"].update(on=True, lo=q["lo"], lo_incl=q["lo_incl"], hi=q["hi"], hi_incl=q["hi_incl"])
+    trig = {"type": "breakout", "n": 60, "tv_lo": q["tv"], "tv_hi": 1e9, "use_high": True, "tv_prev": True}
+    s["trigger"] = {m: dict(trig) for m in s["trigger"]}
+    s["rank"]["weights"] = {"mom_skip": 1.0}
+    s["exits"]["trailing_atr"].update(on=True, k=3.0, atr_n=10, ratchet=True)
+    s["exits"]["trend_break"].update(on=True, fast=20, slow=40)
+    s["sizing"].update(method="nav_pct", nav_pct=q["nav"], scale=1.0)
+    s["portfolio"].update(max_pos=40, max_gross=2.0, kosdaq_cap=2.0, sector_max=0)
+    s["execution"].update(price="HLC3", gap_max=None)
+    s["costs"].update(commission=0.0, tax_KOSPI=0.002, tax_KOSDAQ=0.002, slip_KOSPI=0.001, slip_KOSDAQ=0.001, borrow_rate=0.04)
+    s["period"].update(start="2017-01-02", is_end="2021-12-31")
+    return s
+
+
+def preset_qpi_pyramid(kind="Quality"):
+    """7·8강 피라미딩: 보유 10거래일 이상 & 종가 > 직전 10일 고가면 원 진입의 50%를 1회 추가, 기본 진입 ×0.87."""
+    s = preset_qpi(kind)
+    s["name"] = f"강의 GPT v2 · {kind} + 피라미딩"
+    s["sizing"]["scale"] = 0.87
+    s["pyramid"].update(on=True, min_days=10, lookback=10, use_high=True, add_frac=0.5, max_adds=1)
+    return s
+
+
 BUILTIN = {
     "v3 추세추종 (최종안)": preset_v3,
     "v3 추세추종 (KOSPI 전용)": preset_v3_kospi,
     "모델2 (원문)": preset_model2,
     "모델1 (원문 최종 권장안)": preset_model1,
     "역추세 예시 (추세 내 단기 과매도)": preset_mean_reversion,
+    "강의 GPT v2 · Quality": lambda: preset_qpi("Quality"),
+    "강의 GPT v2 · Power": lambda: preset_qpi("Power"),
+    "강의 GPT v2 · Impulse": lambda: preset_qpi("Impulse"),
+    "강의 GPT v2 · Quality + 피라미딩": lambda: preset_qpi_pyramid("Quality"),
 }
 
 

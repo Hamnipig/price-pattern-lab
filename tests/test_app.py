@@ -35,3 +35,16 @@ def test_auto_sample_when_empty(tmp_path, monkeypatch):
     at.run()
     assert not at.exception, at.exception
     assert os.path.isfile(tmp_path / "empty" / "sample" / "C.parquet")
+
+
+def test_robustness_page_buttons(sample_dir, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "5_강건성_계좌결합.py"), default_timeout=600)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    for lab in ("배수 찾기", "스트레스 실행", "계좌 결합 실행"):
+        btn = [b for b in at.button if lab in b.label][0]
+        btn.click().run()
+        assert not at.exception, (lab, at.exception)
+    for k in ("fair", "stress", "combo"):
+        assert k in at.session_state

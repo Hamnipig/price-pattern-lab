@@ -1,0 +1,136 @@
+"""강의 6·7강 검증 도구: 노출을 맞춘 공정 비교 · 강건성 스트레스 · 독립 계좌 결합."""
+import copy
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+from ppl.ui import init_state, require_store, set_spec, equity_chart, stats_table, pct_table
+from ppl.strategy import build_signals
+from ppl.engine import backtest
+from ppl.metrics import perf_stats
+from ppl.presets import BUILTIN, list_user_strategies, load_strategy
+from ppl.analysis import target_exposure, stress_tests, combine_accounts
+
+st.set_page_config(page_title="강건성 · 계좌 결합 · Price Pattern Lab", page_icon="🛡️", layout="wide")
+init_state()
+fs = require_store()
+ss = st.session_state
+st.title("🛡️ 강건성 · 계좌 결합")
+st.caption("강의 6·7강의 검증 순서: ① 노출을 맞춰 공정하게 비교 → ② 무엇을 빼면 성과가 무너지는지 확인 → ③ 독립 계좌로 나눠 결합")
+
+spec = ss["spec"]
+bench = fs.ds.bench
+tab1, tab2, tab3 = st.tabs(["① 노출 맞추기 (공정 비교)", "② 강건성 스트레스", "③ 독립 계좌 결합"])
+
+# ------------------------------------------------------------------ ① 노출 맞추기
+with tab1:
+    st.markdown(f"현재 편집 중인 전략: **{spec['name']}** (전략 백테스트 페이지에서 바꿀 수 있습니다)")
+    st.markdown("진입 비중이 다른 전략은 CAGR을 그대로 비교할 수 없습니다. 모든 진입 비중에 같은 배수를 곱해 "
+                "**평균 노출** 또는 **P80 노출**을 목표에 맞춘 뒤 비교합니다. 신호는 한 번만 계산하고 NAV만 다시 계산합니다.")
+    c = st.columns(3)
+    kind = c[0].radio("맞출 지표", ["mean", "p80"], format_func=lambda x: "평균 노출" if x == "mean" else "P80 노출",
+                      horizontal=True)
+    tgt = c[1].number_input("목표값", 0.1, 3.0, 0.70 if kind == "mean" else 1.00, 0.05,
+                            help="강의 기준: 평균 노출 70% 또는 P80 노출 100%")
+    if c[2].button("▶ 배수 찾기", type="primary", width="stretch"):
+        bar = st.progress(0.0, "신호 계산 중…")
+        sig = build_signals(fs, spec)
+        scale, r, t, hist = target_exposure(fs, spec, tgt, "mean" if kind == "mean" else "p80", sig=sig,
+                                            progress=lambda p: bar.progress(p, "NAV 재계산 중…"))
+        bar.empty()
+        ss["fair"] = {"scale": scale, "res": r, "tr": t, "hist": hist, "name": spec["name"], "tgt": tgt, "kind": kind}
+    fr = ss.get("fair")
+    if fr:
+        s = perf_stats(fr["res"].nav, bench, fr["tr"], fr["res"].gross)
+        base_w = spec["sizing"].get("nav_pct") if spec["sizing"]["method"] == "nav_pct" else None
+        st.success(f"{fr['name']}: 진입 비중 배수 **{fr['scale']:.4f}**"
+                   + (f" → 1건당 진입 **{base_w * fr['scale']:.2%}** (NAV 대비)" if base_w else ""))
+        st.dataframe(stats_table({"노출 맞춘 결과": s}), width="stretch")
+        st.plotly_chart(equity_chart(fr["res"].nav, bench, fr["res"].gross, spec["period"].get("is_end")), width="stretch")
+        with st.expander("탐색 기록"):
+            st.dataframe(fr["hist"].style.format({"노출": "{:.1%}", "CAGR": "{:.1%}", "배수": "{:.4f}"}), width="stretch")
+        if st.button("이 배수를 전략에 적용"):
+            sp = copy.deepcopy(spec)
+            sp["sizing"]["scale"] = float(fr["scale"])
+            set_spec(sp)
+            st.rerun()
+        st.caption("노출 환산 CAGR(= CAGR ÷ 평균 노출)은 자금 효율 지표입니다. 같은 노출에서의 실제 계좌 수익률과는 다릅니다.")
+
+# ------------------------------------------------------------------ ② 강건성
+with tab2:
+    st.markdown("강의 F14 '무엇을 제거해야 성과가 줄어드는가'를 현재 전략에 적용합니다: "
+                "비용 상향(매수 0.3%·매도 0.5%), 가장 좋았던 해 제외(연환산), 최대 기여 1종목 제외, 상위 기여 N종목 제외.")
+    c = st.columns(3)
+    topn = int(c[0].number_input("상위 기여 N", 2, 20, 5, 1))
+    if c[1].button("▶ 스트레스 실행", type="primary", width="stretch"):
+        bar = st.progress(0.0, "기준 실행 중…")
+        sig = build_signals(fs, spec)
+        r0, t0 = backtest(fs, sig, spec)
+        tbl = stress_tests(fs, spec, r0, t0, bench, top_n=topn, progress=lambda p: bar.progress(p, "스트레스 실행 중…"))
+        bar.empty()
+        ss["stress"] = {"tbl": tbl, "name": spec["name"]}
+    stv = ss.get("stress")
+    if stv:
+        st.subheader(stv["name"])
+        tb = stv["tbl"].copy()
+        st.dataframe(tb.style.format({"CAGR": lambda v: "–" if pd.isna(v) else f"{v:.1%}",
+                                      "MDD": lambda v: "–" if v is None or pd.isna(v) else f"{v:.1%}",
+                                      "Sharpe": lambda v: "–" if v is None or pd.isna(v) else f"{v:.2f}"}), width="stretch")
+        st.caption("판단 기준 예: 상위 5종목을 빼도 벤치마크를 이기는가, 한 해를 빼도 CAGR이 크게 무너지지 않는가.")
+
+# ------------------------------------------------------------------ ③ 독립 계좌 결합
+with tab3:
+    st.markdown("여러 전략을 **각자 독립된 계좌**로 운용하고 정해진 주기에만 목표 비중으로 재배분합니다 "
+                "(강의: Quality·Power·Impulse 4:4:2, 연 1회). 한 계좌에 모든 신호를 넣는 '통합'은 노출이 커져 분산 효과가 사라질 수 있습니다.")
+    opts = list(BUILTIN) + [f"[저장] {n}" for n in list_user_strategies()] + ["(현재 편집 중인 전략)"]
+    default = [o for o in ("강의 GPT v2 · Quality", "강의 GPT v2 · Power", "강의 GPT v2 · Impulse") if o in opts]
+    picks = st.multiselect("계좌로 쓸 전략 (2~5개)", opts, default=default, max_selections=5)
+    if picks:
+        cols = st.columns(len(picks))
+        wts = {}
+        dflt = {"강의 GPT v2 · Quality": 0.4, "강의 GPT v2 · Power": 0.4, "강의 GPT v2 · Impulse": 0.2}
+        for col, p in zip(cols, picks):
+            wts[p] = col.number_input(f"비중: {p}", 0.0, 1.0, float(dflt.get(p, round(1 / len(picks), 2))), 0.05, key=f"cw.{p}")
+        c = st.columns(4)
+        reb = c[0].selectbox("재배분 주기", ["YE", "QE", "ME", None],
+                             format_func=lambda x: {"YE": "연 1회", "QE": "분기", "ME": "월", None: "재배분 없음"}[x])
+        norm = c[1].checkbox("각 계좌 평균 노출을 먼저 맞춤", False, help="켜면 계좌마다 '노출 맞추기'를 한 뒤 결합 (시간이 더 걸림)")
+        tgt_c = c[2].number_input("맞출 평균 노출", 0.1, 3.0, 0.70, 0.05, disabled=not norm)
+        markets = c[3].multiselect("대상 시장 덮어쓰기", fs.ds.markets, default=[],
+                                   help="비워 두면 각 전략 설정 그대로. 강의 재현은 KOSPI만 선택")
+        if st.button("▶ 계좌 결합 실행", type="primary"):
+            navs, gross, single = {}, {}, {}
+            bar = st.progress(0.0)
+            for j, p in enumerate(picks):
+                if p == "(현재 편집 중인 전략)":
+                    sp = copy.deepcopy(spec)
+                elif p.startswith("[저장] "):
+                    sp = load_strategy(p.replace("[저장] ", ""))
+                else:
+                    sp = BUILTIN[p]()
+                if markets:
+                    sp["universe"]["markets"] = markets
+                bar.progress(j / len(picks), f"{p} 실행 중…")
+                if norm:
+                    _, r, t, _ = target_exposure(fs, sp, tgt_c, "mean")
+                else:
+                    r, t = backtest(fs, build_signals(fs, sp), sp)
+                navs[p], gross[p] = r.nav, r.gross
+                single[p] = perf_stats(r.nav, bench, t, r.gross)
+            bar.empty()
+            comb = combine_accounts(navs, wts, rebalance=reb)
+            g = sum(gross[k].reindex(comb.index).ffill() * comb[f"비중:{k}"].shift(1).fillna(comb[f"비중:{k}"].iloc[0])
+                    for k in navs if f"비중:{k}" in comb)
+            single["결합 계좌"] = perf_stats(comb.nav, bench, None, g)
+            ss["combo"] = {"comb": comb, "navs": navs, "single": single, "gross": g}
+    cb = ss.get("combo")
+    if cb:
+        st.dataframe(stats_table(cb["single"]), width="stretch")
+        rets = pd.DataFrame(cb["navs"]).pct_change().dropna()
+        c = st.columns([3, 2])
+        c[0].plotly_chart(equity_chart(cb["comb"].nav, bench, cb["gross"], spec["period"].get("is_end"), others=cb["navs"]),
+                          width="stretch")
+        corr = rets.corr()
+        c[1].plotly_chart(px.imshow(corr, text_auto=".2f", color_continuous_scale="Blues", zmin=0, zmax=1,
+                                    title="일간 수익률 상관").update_layout(height=420), width="stretch")
+        st.caption("결합 노출 = 각 계좌 노출 × 그 계좌의 전일 비중 합. 재배분 거래비용은 반영하지 않았습니다 (연 1회 기준 영향 작음).")

@@ -9,6 +9,8 @@
     meta.parquet  index=종목코드, columns=[name, market]     필수 (market: 'KOSPI' | 'KOSDAQ')
     sector.parquet 업종명 (wide)                            선택 (업종 한도에 사용)
     admin.parquet  관리종목·투자주의환기 지정 여부 (bool wide) 선택 (유니버스에서 제외)
+    CAP.parquet    시가총액 (억원)                          선택 (시총 상위 N 유니버스에 사용)
+    MKT.parquet    그날 소속 시장 (int8: 1=KOSPI, 2=KOSDAQ) 선택 (시장 이전 종목의 시점별 유니버스)
     index.parquet  columns 중 'KOSPI','KOSDAQ'(국면 판정용 지수), 'BENCH'(벤치마크, TR 권장)
 
 DataGuide 엑셀은 scripts/convert_dataguide.py 로 이 형식으로 변환한다.
@@ -51,6 +53,8 @@ class Dataset:
     O: pd.DataFrame | None = None
     sector: pd.DataFrame | None = None
     admin: pd.DataFrame | None = None          # 관리종목·투자주의환기 지정(bool)
+    CAP: pd.DataFrame | None = None            # 시가총액(억원)
+    MKT: pd.DataFrame | None = None            # 그날 소속 시장 1=KOSPI 2=KOSDAQ (시점별)
     notes: dict = field(default_factory=dict)
 
     @property
@@ -84,6 +88,8 @@ class Dataset:
             "시가 자료": self.O is not None,
             "업종 자료": self.sector is not None,
             "관리종목 자료": self.admin is not None,
+            "시가총액 자료": self.CAP is not None,
+            "시점별 시장 소속": self.MKT is not None,
             "지수 열": list(self.index.columns),
         }
 
@@ -110,9 +116,10 @@ def load_dataset(name: str, data_dir: str = DATA_DIR) -> Dataset:
         name=name, C=C,
         H=al(_rp(f"{p}/H.parquet")), L=al(_rp(f"{p}/L.parquet")), TV=al(_rp(f"{p}/TV.parquet")),
         O=al(_rp(f"{p}/O.parquet")), sector=al(_rp(f"{p}/sector.parquet")), admin=al(_rp(f"{p}/admin.parquet")),
+        CAP=al(_rp(f"{p}/CAP.parquet")), MKT=al(_rp(f"{p}/MKT.parquet")),
         meta=_rp(f"{p}/meta.parquet"), index=_rp(f"{p}/index.parquet"),
     )
-    for k in (("TV",) if low_memory_mode() else ()):  # 저메모리 모드: 거래대금 float32 (가격은 정밀도 유지)
+    for k in (("TV", "CAP") if low_memory_mode() else ()):  # 저메모리 모드: 거래대금 float32 (가격은 정밀도 유지)
         v = getattr(ds, k)
         if v is not None and (v.dtypes == "float64").all():
             setattr(ds, k, v.astype("float32"))
@@ -127,7 +134,7 @@ def load_dataset(name: str, data_dir: str = DATA_DIR) -> Dataset:
 def save_dataset(ds: Dataset, data_dir: str = DATA_DIR):
     p = os.path.join(data_dir, ds.name)
     os.makedirs(p, exist_ok=True)
-    for k in ("C", "H", "L", "TV", "O", "sector", "admin"):
+    for k in ("C", "H", "L", "TV", "O", "sector", "admin", "CAP", "MKT"):
         df = getattr(ds, k)
         if df is not None:
             df.to_parquet(f"{p}/{k}.parquet")
@@ -175,5 +182,8 @@ def make_sample_dataset(n_kospi=120, n_kosdaq=60, start="2015-01-02", end="2025-
     index = pd.DataFrame({"KOSPI": idx_k, "KOSDAQ": idx_q, "BENCH": idx_k * np.exp(np.arange(T) * 0.00008)}, index=dates)
     sec = pd.DataFrame(np.repeat(np.array([f"업종{i % 8}" for i in range(len(meta))])[None, :], T, 0),
                        index=dates, columns=meta.index)
-    return Dataset(name="sample", C=mk(Cs), H=mk(Hs), L=mk(Ls), O=mk(Os), TV=mk(TVs),
-                   meta=meta, index=index, sector=sec, notes={"synthetic": True})
+    C = mk(Cs)
+    shares = pd.Series(np.exp(rng.normal(np.log(2e6), 1.0, len(meta))), index=meta.index)    # 발행주식수(가상)
+    cap = (C * shares / 1e8).astype("float32")                                            # 억원
+    return Dataset(name="sample", C=C, H=mk(Hs), L=mk(Ls), O=mk(Os), TV=mk(TVs),
+                   meta=meta, index=index, sector=sec, CAP=cap, notes={"synthetic": True})

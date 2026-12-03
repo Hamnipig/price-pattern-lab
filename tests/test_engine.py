@@ -21,7 +21,10 @@ def test_presets_run(store, name):
     res, tr = backtest(store, build_signals(store, sp), sp)
     assert len(res) > 200
     assert res.nav.notna().all() and (res.nav > 0).all()
-    assert (res.gross <= sp["portfolio"]["max_gross"] + 1e-6).all()
+    if sp["portfolio"]["max_gross"] <= 1.0:
+        assert (res.gross <= sp["portfolio"]["max_gross"] + 1e-6).all()
+    else:                                              # 차입 허용: 신규 매수는 한도 안, 보유분은 가격에 따라 움직임
+        assert res.gross.max() < sp["portfolio"]["max_gross"] * 1.6
     assert (res.npos <= sp["portfolio"]["max_pos"]).all()
 
 

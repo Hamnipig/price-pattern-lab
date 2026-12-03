@@ -9,6 +9,7 @@ from ppl.engine import backtest
 from ppl.metrics import perf_stats, split_stats, yearly
 from ppl.presets import save_strategy, merge_defaults
 from ppl.registry import log_run
+from ppl.analysis import contribution
 
 st.set_page_config(page_title="전략 백테스트 · Price Pattern Lab", page_icon="🧪", layout="wide")
 init_state()
@@ -53,11 +54,17 @@ with right:
     bst = perf_stats(b / b.iloc[0])
     st.subheader(sp["name"])
     st.caption(f"{last['dataset']} · {res.index[0].date()} ~ {res.index[-1].date()} · 체결가 {res.attrs['exec_price']} · "
-               f"진입 신호 {last['n_signals']:,}건 · 누적 비용 NAV의 {res.attrs['cost_paid']:.1%}")
+               f"진입 신호 {last['n_signals']:,}건 · 누적 비용 NAV의 {res.attrs['cost_paid']:.1%}"
+               + (f" (차입이자 {res.attrs['borrow_paid']:.1%} 포함)" if res.attrs.get("borrow_paid") else ""))
     metric_cards(full, bst)
     st.plotly_chart(equity_chart(res.nav, bench, res.gross, sp["period"].get("is_end")), width="stretch")
 
-    t1, t2, t3, t4 = st.tabs(["표본 내/외", "연도별", "거래 내역", "실행 기록"])
+    if full.get("노출 환산 CAGR") is not None:
+        st.caption(f"노출 KPI — 평균 {full['평균 노출']:.1%} · P80 {full['P80 노출']:.1%} · 최대 {full['최대 노출']:.1%} · "
+                   f"100% 초과일 {full['100% 초과일']:.1%} · 평균노출 환산 CAGR {full['노출 환산 CAGR']:.1%} "
+                   "(환산 CAGR = CAGR ÷ 평균 노출, 자금 효율 지표이지 실제 계좌 수익률이 아님)")
+
+    t1, t2, t3, t5, t4 = st.tabs(["표본 내/외", "연도별", "거래 내역", "종목 기여", "실행 기록"])
     with t1:
         sp_st = split_stats(res, tr, bench, sp["period"].get("is_end"))
         sp_st["벤치마크(전체)"] = bst
@@ -74,13 +81,21 @@ with right:
                               width="stretch")
             c[2].plotly_chart(px.histogram(tr, x="hold_days", nbins=50, title="보유일").update_layout(height=280),
                               width="stretch")
-            show = tr[["date_in", "date_out", "ticker", "name", "market", "px_in", "px_out", "ret", "hold_days", "reason"]]
+            cols = ["date_in", "date_out", "ticker", "name", "market", "px_in", "px_out", "ret", "ret_net", "adds", "hold_days", "reason"]
+            show = tr[[c for c in cols if c in tr]]
             st.dataframe(show.sort_values("date_out", ascending=False), width="stretch", height=320)
             st.download_button("거래 내역 CSV", show.to_csv(index=False).encode("utf-8-sig"), "trades.csv")
         op = res.attrs.get("open_positions", [])
         if op:
             st.markdown("**마지막 날 보유 종목**")
             st.dataframe(pd.DataFrame(op, columns=["종목", "진입일", "진입가", "현재가"]), width="stretch")
+    with t5:
+        cb = contribution(tr, fs, top=20)
+        if len(cb):
+            st.caption("실현 손익 기준 (시작 NAV = 1). 소수 종목에 성과가 몰려 있으면 '강건성' 페이지의 상위 종목 제외 점검을 해 보세요.")
+            st.dataframe(cb.style.format({"손익": "{:.3f}", "평균수익률": "{:.1%}", "손익 비중": "{:.1%}"}), width="stretch")
+        else:
+            st.info("청산된 거래가 없습니다.")
     with t4:
         note = st.text_input("메모 (선택)")
         if st.button("📒 이 실행을 실험 기록에 저장"):

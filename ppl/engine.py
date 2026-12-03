@@ -5,6 +5,8 @@ t일 종가로 신호·청산을 판정하고 t+1일에 체결한다.
   - 거래정지(거래대금 0)는 체결 이월, 상한가 잠김 매수 불가, 하한가 잠김 매도 이월
   - 자료가 끊긴 종목(상장폐지)은 마지막 유효 종가로 청산
   - 비중은 진입 시점에 고정 (정기 리밸런싱 없음)
+  - 총 노출 한도(max_gross)가 100%를 넘으면 차입을 허용하고, 음수 현금에 연 borrow_rate 이자를 매일 부과
+  - 피라미딩(선택): 보유 min_days 이상 + 종가가 직전 lookback일 고가 돌파 시 진입 비중의 add_frac만큼 1회 추가
 """
 from __future__ import annotations
 import numpy as np
@@ -45,12 +47,22 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
     sell_c = co["commission"] + tax + slip
     buy_c = co["commission"] + slip
     stop_k = ex["trailing_atr"]["k"] if tr_on else sz.get("stop_k", 2.5)
-    mcap = {"KOSPI": 1.0, "KOSDAQ": pf.get("kosdaq_cap", 1.0)}
+    mcap = {"KOSPI": max(1.0, pf["max_gross"]), "KOSDAQ": pf.get("kosdaq_cap", 1.0)}   # KOSPI는 총 한도만 적용
 
     ratchet = tr_on and bool(ex["trailing_atr"].get("ratchet", False))
+    lev = pf["max_gross"] > 1.0 + 1e-9
+    borrow_d = co.get("borrow_rate", 0.04) / 252.0
+    scale = float(sz.get("scale", 1.0))
+    py = spec.get("pyramid", {}) or {}
+    py_on = bool(py.get("on"))
+    if py_on:
+        PYL = (fs.hh_high_prev(int(py.get("lookback", 10))) if py.get("use_high", True) else fs.hh_prev(int(py.get("lookback", 10)))).values
     EXPO = sig.exposure.reindex(dates).fillna(1.0) if sig.exposure is not None else None
     sh = np.zeros(N); epx = np.zeros(N); eatr = np.zeros(N); peak = np.zeros(N); ent_t = np.full(N, -1)
     stop = np.full(N, -np.inf)
+    w_in = np.zeros(N); adds = np.zeros(N, dtype=int); basis = np.zeros(N)
+    pend_add = {}
+    borrow_paid = 0.0
     cash = 1.0
     navs, gross_h, npos_h, cost_h = [], [], [], []
     trades = []
@@ -63,13 +75,16 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
         val = sh[i] * px
         c = val * sell_c[i]
         cash += val - c; cost_paid += c; turnover += val
-        trades.append((tick[i], ent_t[i], d, epx[i], px, why))
-        sh[i] = 0
+        trades.append((tick[i], ent_t[i], d, epx[i], px, why, basis[i] / sh[i], val - c - basis[i], int(adds[i]), basis[i]))
+        sh[i] = 0; basis[i] = 0.0; adds[i] = 0
 
     for d in range(t0, t1):
         if progress is not None and (d - t0) % 250 == 0:
             progress((d - t0) / max(1, t1 - t0))
         c_day = cost_paid
+        if cash < 0:                                              # 차입 이자 (일할)
+            intr = -cash * borrow_d
+            cash -= intr; cost_paid += intr; borrow_paid += intr
         # (1) 상장폐지 강제 청산
         for i in np.nonzero(sh > 0)[0]:
             if d > last_idx[i] and last_idx[i] < end_ix:
@@ -85,7 +100,7 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
                 continue
             _sell(i, px, d, why); pend_sell.pop(i)
         # (3) 매수 체결
-        if pend_buy:
+        if pend_buy or pend_add:
             mv_prev = sh * np.nan_to_num(Cff[d - 1])
             gross_now = mv_prev.sum() / nav_prev
             mkt_w = {m: mv_prev[mk == m].sum() / nav_prev for m in mcap}
@@ -107,7 +122,7 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
                 w = min(w, gross_cap - gross_now, cap_m[mk[i]] - mkt_w[mk[i]])
                 if w < 0.0025:
                     continue
-                val = min(w * nav_prev, cash / (1 + buy_c[i]))
+                val = w * nav_prev if lev else min(w * nav_prev, cash / (1 + buy_c[i]))
                 if val <= 0:
                     continue
                 c = val * buy_c[i]
@@ -115,8 +130,24 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
                 sh[i] = val / px; epx[i] = px; eatr[i] = ATR20[d - 1, i]
                 peak[i] = max(px, Cv[d, i]) if np.isfinite(Cv[d, i]) else px; ent_t[i] = d
                 stop[i] = -np.inf
+                w_in[i] = w; basis[i] = val + c; adds[i] = 0
                 gross_now += w; mkt_w[mk[i]] += w
-            pend_buy = {}
+            # 피라미딩 추가 (신규 진입 다음 순서, 같은 한도 안에서)
+            for i, w in list(pend_add.items()):
+                px = Pex[d, i]
+                if sh[i] <= 0 or not TRD[d, i] or not np.isfinite(px):
+                    continue
+                w = min(w, gross_cap - gross_now, cap_m[mk[i]] - mkt_w[mk[i]])
+                if w < 0.0025:
+                    continue
+                val = w * nav_prev if lev else min(w * nav_prev, cash / (1 + buy_c[i]))
+                if val <= 0:
+                    continue
+                c = val * buy_c[i]
+                cash -= val + c; cost_paid += c; turnover += val
+                sh[i] += val / px; basis[i] += val + c; adds[i] += 1
+                gross_now += w; mkt_w[mk[i]] += w
+            pend_buy, pend_add = {}, {}
         # (4) 평가
         held = sh > 0
         mv = (sh[held] * np.nan_to_num(Cff[d, held])).sum()
@@ -156,6 +187,9 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
                 why = "time"
             if why:
                 pend_sell[i] = why
+            elif py_on and adds[i] < int(py.get("max_adds", 1)) and d - ent_t[i] >= int(py.get("min_days", 10)) \
+                    and np.isfinite(PYL[d, i]) and c_ > PYL[d, i]:
+                pend_add[i] = float(py.get("add_frac", 0.5)) * w_in[i]
         # (6) 진입 후보
         slots = pf["max_pos"] - (int(held.sum()) - len(pend_sell))
         if slots > 0:
@@ -182,23 +216,27 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
                         w = min(sz["w_cap"], sz["risk_per_trade"] / (stop_k * atrp))
                     elif sz["method"] == "atr_inverse":
                         w = min(sz["w_cap"], sz["atr_target"] / atrp)
+                    elif sz["method"] == "nav_pct":
+                        w = sz.get("nav_pct", 0.04)
                     else:
                         w = sz["w_equal"]
-                    pend_buy[i] = (w, RNK[d, i])
+                    pend_buy[i] = (w * scale, RNK[d, i])
                     slots -= 1
 
     idx = dates[t0:t0 + len(navs)]
     res = pd.DataFrame({"nav": navs, "gross": gross_h, "npos": npos_h, "cost": cost_h}, index=idx)
-    tr = pd.DataFrame(trades, columns=["ticker", "t_in", "t_out", "px_in", "px_out", "reason"])
+    tr = pd.DataFrame(trades, columns=["ticker", "t_in", "t_out", "px_in", "px_out", "reason", "avg_in", "pnl", "adds", "basis"])
     if len(tr):
         tr["date_in"] = dates[tr.t_in.values]
         tr["date_out"] = dates[tr.t_out.values]
         tr["hold_days"] = tr.t_out - tr.t_in
         tr["ret"] = tr.px_out / tr.px_in - 1
+        tr["ret_net"] = tr.pnl / tr.basis                # 비용·추가매수 반영 실현 수익률
         tr["market"] = fs.market.reindex(tr.ticker).values
         names = fs.ds.meta["name"] if "name" in fs.ds.meta else None
         tr["name"] = names.reindex(tr.ticker).values if names is not None else ""
-    res.attrs.update(cost_paid=cost_paid, turnover=turnover, exec_price="O" if use_open else "HLC3")
+    res.attrs.update(cost_paid=cost_paid, turnover=turnover, exec_price="O" if use_open else "HLC3",
+                     borrow_paid=borrow_paid)
     # 현재 보유
     open_pos = [(tick[i], dates[ent_t[i]], epx[i], Cff[t0 + len(navs) - 1, i]) for i in np.nonzero(sh > 0)[0]]
     res.attrs["open_positions"] = open_pos

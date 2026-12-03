@@ -14,7 +14,7 @@ import numpy as np, pandas as pd, openpyxl
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ppl.data import Dataset, save_dataset, DATA_DIR
 
-SHEETS = {"종가": "C", "시가": "O", "고가": "H", "저가": "L", "거래대금": "TV", "업종명": "sector"}
+SHEETS = {"종가": "C", "시가": "O", "고가": "H", "저가": "L", "거래대금": "TV", "업종명": "sector", "시총": "CAP"}
 INDEX_MAP = {"코스피 200": "KOSPI", "코스닥 150": "KOSDAQ", "코스피 200 TR": "BENCH"}
 
 
@@ -66,11 +66,13 @@ def main():
                 market[c] = mk
         for k, df in b.items():
             panels[k] = df if k not in panels else pd.concat([panels[k], df], axis=1)
-    for k in ("C", "O", "H", "L", "TV"):
+    for k in ("C", "O", "H", "L", "TV", "CAP"):
         if k in panels:
             panels[k] = panels[k].apply(pd.to_numeric, errors="coerce").astype("float64")
     if "TV" in panels:
         panels["TV"] = panels["TV"] * 10.0                     # 십억원 -> 억원
+    if "CAP" in panels:
+        panels["CAP"] = panels["CAP"] * 10.0                   # 십억원 -> 억원 (DataGuide 시총 단위가 십억원일 때)
     wb = openpyxl.load_workbook(a.index, read_only=True)
     idx, inm = read_sheet(a.index, wb.worksheets[0])
     idx.columns = [inm[c] for c in idx.columns]
@@ -79,7 +81,7 @@ def main():
     cols = panels["C"].columns
     meta = pd.DataFrame({"name": pd.Series(names).reindex(cols), "market": pd.Series(market).reindex(cols)})
     ds = Dataset(name=a.name, C=panels["C"], H=panels["H"], L=panels["L"], TV=panels["TV"], O=panels.get("O"),
-                 sector=panels.get("sector"), meta=meta, index=idx)
+                 sector=panels.get("sector"), meta=meta, index=idx, CAP=panels.get("CAP"))
     save_dataset(ds, a.out)
     print("저장:", os.path.join(a.out, a.name), meta.market.value_counts().to_dict())
 

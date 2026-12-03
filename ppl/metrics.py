@@ -32,13 +32,20 @@ def perf_stats(nav: pd.Series, bench: pd.Series | None = None, trades: pd.DataFr
             act = rr.iloc[:, 0] - rr.iloc[:, 1]
             out["정보비율"] = act.mean() / act.std() * np.sqrt(252) if act.std() > 0 else np.nan
     if gross is not None:
-        out["평균 노출"] = gross.reindex(nav.index).mean()
+        g = gross.reindex(nav.index)
+        out["평균 노출"] = g.mean()
+        out["P80 노출"] = g.quantile(0.8)
+        out["최대 노출"] = g.max()
+        out["100% 초과일"] = (g > 1.0 + 1e-9).mean()
+        if out["평균 노출"] > 0:
+            out["노출 환산 CAGR"] = out["CAGR"] / out["평균 노출"]      # 자금 효율 지표 (실제 계좌 수익률 아님)
     if turnover is not None:
         out["연 회전율(편도)"] = turnover / 2 / yrs / nav.mean()
     if trades is not None and len(trades):
         t = trades
-        w, l = t.ret[t.ret > 0], t.ret[t.ret <= 0]
-        out.update({"연간 거래 수": len(t) / yrs, "승률": (t.ret > 0).mean(),
+        rt = t["ret_net"] if "ret_net" in t else t.ret                 # 비용·추가매수 반영 수익률 우선
+        w, l = rt[rt > 0], rt[rt <= 0]
+        out.update({"연간 거래 수": len(t) / yrs, "승률": (rt > 0).mean(),
                     "평균 이익": w.mean() if len(w) else np.nan, "평균 손실": l.mean() if len(l) else np.nan,
                     "손익비": -w.mean() / l.mean() if len(w) and len(l) and l.mean() < 0 else np.nan,
                     "평균 보유일": t.hold_days.mean()})
