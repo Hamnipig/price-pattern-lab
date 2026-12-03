@@ -92,3 +92,27 @@ def validate_against(adjC: pd.DataFrame, refC: pd.DataFrame, tol=0.005) -> dict:
             f"수익률 차이 > {tol:.1%} 비율": float((d > tol).mean()),
             "차이 중앙값": float(d.median()),
             "불일치 많은 종목(상위 10)": per.sort_values(ascending=False).head(10).round(4).to_dict()}
+
+
+# ----------------------------------------------------------------------------- marcap (FinanceData/marcap)
+MARCAP_COLS = {"Open": "시가", "High": "고가", "Low": "저가", "Close": "종가", "Amount": "거래대금",
+               "ChangesRatio": "등락률", "Volume": "거래량"}
+
+
+def long_to_panels(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """marcap 형식(행=날짜×종목) → snapshots_to_panels와 같은 비수정 패널."""
+    snaps = {}
+    for d, g in df.groupby("Date", sort=True):
+        s = g.set_index("Code")[list(MARCAP_COLS)].rename(columns=MARCAP_COLS)
+        snaps[pd.Timestamp(d)] = s[~s.index.duplicated()]
+    return snapshots_to_panels(snaps)
+
+
+def cap_weighted_index(df: pd.DataFrame, markets: list[str]) -> pd.Series:
+    """전일 시가총액 가중 일간 수익률을 이어 붙인 지수 (시작=1000). 종합지수 대용."""
+    g = df[df["Market"].isin(markets)].copy()
+    cap = g.pivot_table(index="Date", columns="Code", values="Marcap", aggfunc="last")
+    r = g.pivot_table(index="Date", columns="Code", values="ChangesRatio", aggfunc="last") / 100.0
+    w = cap.shift(1)
+    ret = (w * r).sum(axis=1, min_count=1) / w.where(r.notna()).sum(axis=1, min_count=1)
+    return 1000 * (1 + ret.fillna(0)).cumprod()

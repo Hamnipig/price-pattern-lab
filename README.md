@@ -41,7 +41,26 @@ python scripts/convert_dataguide.py --krx300 krx300_팩터_raw_1.xlsx --index �
   --kospi-codes data/kospi_delisted/meta.parquet --name krx300
 ```
 
-### 실데이터 연결 (KRX 직접 수집 · 상장폐지 포함)
+### 실데이터 연결 (marcap 공개 데이터 · 로그인 불필요 · 권장)
+
+[FinanceData/marcap](https://github.com/FinanceData/marcap)은 KRX 전 종목 일별 시세를 매일 쌓는 공개 저장소입니다.
+날짜마다 그날 상장 종목이 모두 들어 있어 **상장폐지 종목이 포함**되고, 소속부 정보로 **관리종목·투자주의환기 지정**도 알 수 있습니다.
+
+```bash
+git clone --depth 1 --filter=blob:none --sparse https://github.com/FinanceData/marcap.git marcap
+cd marcap && git sparse-checkout set --no-cone "/data/marcap-201[5-9].parquet" "/data/marcap-202*.parquet" && cd ..
+python scripts/collect_marcap.py --marcap-dir marcap/data --markets KOSPI KOSDAQ --name krx_marcap \
+    --index-from data/kospi_delisted --validate-with data/kospi_delisted
+# 갱신: cd marcap && git pull && cd .. 후 위 명령 재실행
+```
+
+- 수정주가는 아래 KRX 수집기와 같은 '등락률 기반' 방식입니다. DataGuide KOSPI 수정주가와 대조한 결과(882종목, 약 210만 종목-일),
+  일간 수익률 차이가 0.5%를 넘는 경우가 0.0007%였습니다.
+- `--index-from`을 주면 그 데이터셋의 지수(KOSPI200·KOSDAQ150·KOSPI200 TR)를 쓰고, 그 이후 날짜는 marcap 시가총액 가중 수익률로 이어 붙입니다.
+  주지 않으면 시가총액 가중 대용지수(배당 미포함)를 씁니다.
+- 스팩은 기본 제외, 관리종목·투자주의환기 지정일은 `admin.parquet`로 저장되어 유니버스에서 빠집니다(설정에서 끌 수 있음).
+
+### 실데이터 연결 (KRX 직접 수집 · KRX 회원 ID 필요)
 
 프로젝트 수집 노트북은 '기준일 하루의 종목 목록'으로 과거를 받기 때문에 그 전에 상장폐지된 종목이 빠집니다.
 `scripts/collect_krx.py`는 **거래일마다 그날 상장돼 있던 전 종목 시세**를 받아 이어 붙이므로 상장폐지 종목이 자연히 포함됩니다.
@@ -187,6 +206,18 @@ KOSPI 상장폐지 포함 전 종목(2016-12 ~ 2026-11, HLC3 체결, 기준 비�
 | 모델2 (원문) | 9.2% | 0.63 | −21.7% | 48% | 310 |
 | 모델1 (원문 최종 권장안) | 7.0% | 0.49 | −32.8% | 60% | 367 |
 | 역추세 예시 | −8.8% | −0.44 | −62.0% | 47% | 578 |
+
+**KOSDAQ 검증 (marcap 상장폐지 포함 KOSPI+KOSDAQ, 2016-12 ~ 2026-12-01, 시가 체결, 관리종목 제외)**
+
+| 설정 | CAGR | Sharpe | MDD | 표본 내 / 외 Sharpe |
+|---|---|---|---|---|
+| v3 KOSPI만 | 11.1% | 0.81 | −16.8% | 0.55 / 1.03 |
+| v3 KOSPI+KOSDAQ (KOSDAQ ≤ 40%) | 7.9% | 0.58 | −23.2% | 0.51 / 0.65 |
+| v3 KOSDAQ만 | 1.3% | 0.17 | −30.2% | 0.29 / 0.04 |
+| (참고) KOSDAQ150 지수 | 3.0% | 0.26 | −59.1% | |
+
+KOSDAQ 규칙은 국면 지수·트리거·52주 조건·관리종목·유동성 하한을 바꿔도 KOSPI 전용보다 나아지지 않았습니다.
+그래서 `v3 추세추종 (KOSPI 전용)` 프리셋을 따로 두었습니다.
 
 - 모델1·모델2 프리셋은 블록 조합으로 옮긴 **근사**입니다 (모델2 순위는 유동성, 모델1 고정손절은 진입 시점 ATR 기준).
 - 역추세 예시는 **나쁜 예**로 남겼습니다. 비용 0이면 CAGR +1.8%로, 신호 우위가 왕복 비용보다 작습니다.

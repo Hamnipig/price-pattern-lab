@@ -8,6 +8,7 @@
     O.parquet   수정시가                                    선택 (없으면 HLC3 체결만 가능)
     meta.parquet  index=종목코드, columns=[name, market]     필수 (market: 'KOSPI' | 'KOSDAQ')
     sector.parquet 업종명 (wide)                            선택 (업종 한도에 사용)
+    admin.parquet  관리종목·투자주의환기 지정 여부 (bool wide) 선택 (유니버스에서 제외)
     index.parquet  columns 중 'KOSPI','KOSDAQ'(국면 판정용 지수), 'BENCH'(벤치마크, TR 권장)
 
 DataGuide 엑셀은 scripts/convert_dataguide.py 로 이 형식으로 변환한다.
@@ -32,6 +33,7 @@ class Dataset:
     index: pd.DataFrame
     O: pd.DataFrame | None = None
     sector: pd.DataFrame | None = None
+    admin: pd.DataFrame | None = None          # 관리종목·투자주의환기 지정(bool)
     notes: dict = field(default_factory=dict)
 
     @property
@@ -64,6 +66,7 @@ class Dataset:
             "중도 상장폐지(자료 종료) 종목": int((last < C.index[-1] - pd.Timedelta(days=20)).sum()),
             "시가 자료": self.O is not None,
             "업종 자료": self.sector is not None,
+            "관리종목 자료": self.admin is not None,
             "지수 열": list(self.index.columns),
         }
 
@@ -84,12 +87,12 @@ def load_dataset(name: str, data_dir: str = DATA_DIR) -> Dataset:
     C = pd.read_parquet(f"{p}/C.parquet")
     C.index = pd.to_datetime(C.index)
     C = C.loc[:, C.notna().any()]
-    C = C[C.notna().sum(axis=1) > max(5, int(0.05 * C.shape[1]))]       # 전 종목 공란인 날 제거
+    C = C[C.notna().sum(axis=1) >= max(1, int(0.05 * C.shape[1]))]      # 거의 전 종목이 공란인 날 제거
     al = lambda df: None if df is None else df.reindex(index=C.index, columns=C.columns)
     ds = Dataset(
         name=name, C=C,
         H=al(_rp(f"{p}/H.parquet")), L=al(_rp(f"{p}/L.parquet")), TV=al(_rp(f"{p}/TV.parquet")),
-        O=al(_rp(f"{p}/O.parquet")), sector=al(_rp(f"{p}/sector.parquet")),
+        O=al(_rp(f"{p}/O.parquet")), sector=al(_rp(f"{p}/sector.parquet")), admin=al(_rp(f"{p}/admin.parquet")),
         meta=_rp(f"{p}/meta.parquet"), index=_rp(f"{p}/index.parquet"),
     )
     ds.index.index = pd.to_datetime(ds.index.index)
@@ -103,7 +106,7 @@ def load_dataset(name: str, data_dir: str = DATA_DIR) -> Dataset:
 def save_dataset(ds: Dataset, data_dir: str = DATA_DIR):
     p = os.path.join(data_dir, ds.name)
     os.makedirs(p, exist_ok=True)
-    for k in ("C", "H", "L", "TV", "O", "sector"):
+    for k in ("C", "H", "L", "TV", "O", "sector", "admin"):
         df = getattr(ds, k)
         if df is not None:
             df.to_parquet(f"{p}/{k}.parquet")

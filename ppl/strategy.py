@@ -90,7 +90,7 @@ MARKETS = ("KOSPI", "KOSDAQ")
 def default_spec(name="새 전략"):
     return {
         "name": name,
-        "universe": {"tv_min_eok": 50.0, "common_only": True},
+        "universe": {"tv_min_eok": 50.0, "common_only": True, "exclude_admin": True},
         "regime": {"on": True, "ma": 200, "source": "own"},
         "gates": {"ALL": {k: {"on": False, **{p: v[0] for p, v in m["params"].items()}} for k, m in GATES.items()},
                   "KOSPI": {}, "KOSDAQ": {}},
@@ -276,6 +276,11 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
     base = (fs.tvma(20) >= u["tv_min_eok"]) & fs.tradable
     if u.get("common_only", True):
         base &= fs.is_common
+    if u.get("markets"):
+        allowed = fs.market.isin(u["markets"])
+        base &= pd.DataFrame(np.repeat(allowed.values[None, :], len(C), 0), index=C.index, columns=C.columns)
+    if u.get("exclude_admin", True) and fs.ds.admin is not None:
+        base &= ~fs.ds.admin.fillna(False).astype(bool)
     gate_all = pd.DataFrame(True, index=C.index, columns=C.columns)
     for k, b in spec["gates"].get("ALL", {}).items():
         if b.get("on"):

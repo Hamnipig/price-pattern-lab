@@ -29,6 +29,14 @@ def preset_v3():
     return s
 
 
+def preset_v3_kospi():
+    """KOSDAQ 실데이터(상폐 포함) 검증에서 KOSDAQ 규칙이 성과를 낮춘 결과를 반영한 KOSPI 전용판."""
+    s = preset_v3()
+    s["name"] = "v3 추세추종 (KOSPI 전용)"
+    s["universe"]["markets"] = ["KOSPI"]
+    return s
+
+
 def preset_model2():
     s = default_spec("모델2 (원문)")
     s["gates"]["ALL"]["trend"].update(on=True, price_above_mid=False)
@@ -87,6 +95,7 @@ def preset_mean_reversion():
 
 BUILTIN = {
     "v3 추세추종 (최종안)": preset_v3,
+    "v3 추세추종 (KOSPI 전용)": preset_v3_kospi,
     "모델2 (원문)": preset_model2,
     "모델1 (원문 최종 권장안)": preset_model1,
     "역추세 예시 (추세 내 단기 과매도)": preset_mean_reversion,

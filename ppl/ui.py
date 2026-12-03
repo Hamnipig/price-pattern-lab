@@ -99,6 +99,10 @@ def strategy_editor(spec: dict, markets: list[str]):
         spec["universe"]["tv_min_eok"] = c1.number_input("20일 평균 거래대금 하한(억원)", 0.0, 10000.0,
                                                         float(spec["universe"]["tv_min_eok"]), 10.0, key=k("tv"))
         spec["universe"]["common_only"] = c2.checkbox("보통주만 (코드 끝자리 0)", spec["universe"]["common_only"], key=k("common"))
+        spec["universe"]["markets"] = st.multiselect("대상 시장", markets, default=[m for m in (spec["universe"].get("markets") or markets) if m in markets],
+                                                     key=k("mkts")) or None
+        spec["universe"]["exclude_admin"] = c2.checkbox("관리종목·투자주의환기 제외", spec["universe"].get("exclude_admin", True),
+                                                        key=k("admin"), help="데이터셋에 admin.parquet가 있을 때만 적용")
         spec["regime"]["on"] = c3.checkbox("국면 필터 사용", spec["regime"]["on"], key=k("reg_on"),
                                            help="지수 종가 > N일 이동평균일 때만 신규 매수")
         spec["regime"]["ma"] = int(c4.number_input("국면 이동평균(일)", 20, 400, int(spec["regime"]["ma"]), 10, key=k("reg_ma")))
