@@ -68,7 +68,11 @@ def _read_year(path, allowed, start, end):
     wide["MKT"] = df.pivot(index="Date", columns="Code", values="_mkt").astype("float32")
     names = df.groupby("Code", observed=True)["Name"].last().astype(str)
     mk = df.groupby(["Code", "Market"], observed=True).size()
-    spac = set(df.loc[df["Name"].astype(str).str.contains("스팩") | dept.str.contains("SPAC", na=False), "Code"])
+    is_spac = df["Name"].astype(str).str.contains("스팩") | dept.str.contains("SPAC", na=False)
+    df["_spac"] = is_spac.values
+    # 스팩은 '그날' 기준으로 표시: 스팩 합병 상장 기업은 같은 코드를 이어 쓰므로 합병 후 기간은 남겨야 한다
+    wide["SPAC"] = df.pivot(index="Date", columns="Code", values="_spac").fillna(False).astype(bool)
+    spac = set(df.loc[is_spac, "Code"])
     return wide, names, mk, spac
 
 
@@ -93,12 +97,15 @@ def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2
     cols = wide["C"].columns.sort_values()
     idx_dates = wide["C"].index
     wide = {k: v.reindex(index=idx_dates, columns=cols) for k, v in wide.items()}
+    spac_m = wide.pop("SPAC").fillna(False).astype(bool)
+    if keep_spac:
+        spac_m[:] = False
     # 수정주가: 종목끼리 독립이므로 chunk 종목씩 계산 (최대 메모리 절감)
     adj = {k: [] for k in ("O", "H", "L", "C", "TV")}
     ev_parts = []
     for i in range(0, len(cols), chunk):
         cc = cols[i:i + chunk]
-        C_ = wide["C"][cc].where(wide["C"][cc] > 0)
+        C_ = wide["C"][cc].where((wide["C"][cc] > 0) & ~spac_m[cc])      # 스팩 기간은 비움
         raw = {"C": C_, "R": wide["R"][cc] / 100.0, "TV": (wide["TV"][cc] / 1e8).where(C_.notna())}
         for k in ("O", "H", "L"):
             raw[k] = wide[k][cc].where(wide[k][cc] > 0, C_).where(C_.notna())
@@ -110,22 +117,23 @@ def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2
     adj = {k: pd.concat(v, axis=1) for k, v in adj.items()}
     events = pd.concat(ev_parts, ignore_index=True) if ev_parts else pd.DataFrame(columns=["date", "code", "factor"])
     C = adj["C"]
-    R_all = wide.pop("R") / 100.0
+    R_all = wide.pop("R").where(~spac_m) / 100.0
     for k in ("O", "H", "L", "C", "TV"):
         wide.pop(k, None)
     mk = pd.concat(mks).groupby(level=[0, 1]).sum()
     std = {v: k for k, vs in MARKET_MAP.items() for v in vs}
     mk = mk.rename(index=lambda x: std.get(x, x), level=1).groupby(level=[0, 1]).sum()
     market = mk.groupby(level=0).idxmax().map(lambda t: t[1])
-    keep = cols if keep_spac else cols.difference(list(spac))
+    keep = C.columns[C.notna().any()]                       # 스팩으로만 있던 종목은 빠지고, 합병 후 기업은 남음
+    n_spac_only = len(cols) - len(keep)
+    del spac_m
     meta = pd.DataFrame({"name": pd.Series(names).reindex(keep), "market": market.reindex(keep)})
     # 지수: 전일 시가총액 가중 일간 수익률(가격지수, 배당 미포함)
     capw = wide["CAP"].shift(1)
     idx = {}
-    for m in markets:
-        mc = meta.index[meta["market"] == m]
-        r_ = R_all[mc]
-        w_ = capw[mc].astype("float64").where(r_.notna())
+    for m in markets:                                       # 그날 소속 시장 기준 (시장 이전 종목 반영)
+        r_ = R_all.where(wide["MKT"] == {"KOSPI": 1, "KOSDAQ": 2}[m])
+        w_ = capw.astype("float64").where(r_.notna())
         ret = (w_ * r_).sum(axis=1, min_count=1) / w_.sum(axis=1, min_count=1)
         idx[m] = 1000 * (1 + ret.fillna(0)).cumprod()
     index = pd.DataFrame(idx)
@@ -150,19 +158,42 @@ def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2
                  CAP=cap_eok.reindex(index=C.index)[keep],
                  MKT=wide["MKT"].reindex(index=C.index)[keep].astype("float32"))
     ds.notes["source"] = "FinanceData/marcap"
-    return ds, events[events.code.isin(keep)], len(spac)
+    ds.notes["spac_only_dropped"] = int(n_spac_only)
+    return ds, events[events.code.isin(keep)], n_spac_only
+
+
+# 데이터셋 형식 버전. 만드는 방법이 바뀌면 올린다 → 웹에 남은 예전 데이터셋을 자동으로 다시 만든다
+#  2: 시가총액(CAP)·시점별 시장(MKT) 추가
+#  3: 스팩은 '그날' 기준으로만 제외(스팩 합병 상장 기업 유지), 대용 지수를 그날 소속 시장 기준으로 계산
+FORMAT_VERSION = 3
+
+
+def dataset_format(path) -> int:
+    try:
+        with open(os.path.join(path, "_format.txt")) as f:
+            return int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def needs_rebuild(path) -> bool:
+    return not os.path.isfile(os.path.join(path, "C.parquet")) or dataset_format(path) < FORMAT_VERSION
+
+
+def write_format(path):
+    with open(os.path.join(path, "_format.txt"), "w") as f:
+        f.write(str(FORMAT_VERSION))
 
 
 def ensure_web_dataset(data_dir, name="krx_marcap", markets=("KOSPI", "KOSDAQ"), start="2015-12-01", refresh=False, log=print):
-    """데이터 폴더에 name 데이터셋이 없거나 refresh면 marcap을 받아 만든다. 만든 폴더 경로를 반환."""
+    """데이터 폴더에 name 데이터셋이 없거나 예전 형식이거나 refresh면 marcap을 받아 만든다. 만든 폴더 경로를 반환."""
     p = os.path.join(data_dir, name)
-    # 시가총액(CAP)·시점별 시장(MKT) 패널이 없는 예전 형식이면 다시 만든다 (시총 상위 N 유니버스·지수 가중에 필요)
-    if os.path.isfile(os.path.join(p, "C.parquet")) and os.path.isfile(os.path.join(p, "CAP.parquet")) \
-            and os.path.isfile(os.path.join(p, "MKT.parquet")) and not refresh:
+    if not refresh and not needs_rebuild(p):
         return p
     years = range(pd.Timestamp(start).year, pd.Timestamp.today().year + 1)
     paths = download_years(years, os.path.join(data_dir, "_marcap_cache"), refresh_current=True, log=log)
     ds, events, _ = build_dataset(paths, markets, start, name=name, log=log)
     save_dataset(ds, data_dir)
     events.to_csv(os.path.join(p, "corporate_actions.csv"), index=False, encoding="utf-8-sig")
+    write_format(p)
     return p

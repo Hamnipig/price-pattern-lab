@@ -61,9 +61,9 @@ def sidebar_dataset():
         ss["data_dir"] = st.text_input("데이터 폴더", ss["data_dir"], help="환경변수 PPL_DATA로 기본값 지정")
         names = list_datasets(ss["data_dir"])
         web = os.path.join(ss["data_dir"], "krx_marcap")
-        if "krx_marcap" in names and os.environ.get("PPL_AUTO_MARCAP", "1") != "0" and not all(
-                os.path.isfile(os.path.join(web, f)) for f in ("CAP.parquet", "MKT.parquet")):
-            # 예전 형식(시가총액·시점별 시장 없음) 웹 데이터셋 → 새 형식으로 다시 만든다
+        from .marcap import needs_rebuild
+        if "krx_marcap" in names and os.environ.get("PPL_AUTO_MARCAP", "1") != "0" and needs_rebuild(web):
+            # 예전 형식 웹 데이터셋 → 새 형식으로 다시 만든다 (marcap.FORMAT_VERSION)
             try:
                 from .marcap import ensure_web_dataset
                 with st.spinner("데이터 형식이 바뀌어 marcap 데이터셋을 다시 만드는 중… (한 번만, 1~2분)"):

@@ -39,6 +39,8 @@ def build(marcap_dir, markets, start, end, name, out_dir=DATA_DIR, index_from=No
     if not keep_spac:
         log(f"스팩 {n_spac}종목 제외")
     save_dataset(ds, out_dir)
+    from ppl.marcap import write_format
+    write_format(os.path.join(out_dir, name))
     p = os.path.join(out_dir, name)
     events.to_csv(os.path.join(p, "corporate_actions.csv"), index=False, encoding="utf-8-sig")
     lastv = ds.C.apply(lambda s_: s_.last_valid_index())
