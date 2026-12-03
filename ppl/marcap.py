@@ -28,13 +28,23 @@ def download_years(years, cache_dir, refresh_current=True, log=print):
         if not os.path.isfile(p) or stale:
             tmp = p + ".tmp"
             log(f"marcap {y} 내려받는 중…")
-            with urllib.request.urlopen(RAW_URL.format(year=y), timeout=120) as r, open(tmp, "wb") as f:
-                while True:
-                    chunk = r.read(1 << 20)
-                    if not chunk:
+            for attempt in range(4):                   # 익명 다운로드는 IP 단위 속도 제한(429)이 있어 재시도
+                try:
+                    with urllib.request.urlopen(RAW_URL.format(year=y), timeout=120) as r, open(tmp, "wb") as f:
+                        while True:
+                            chunk = r.read(1 << 20)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                    os.replace(tmp, p)
+                    break
+                except Exception as e:
+                    if os.path.isfile(p) and y >= this_year:     # 올해 파일 갱신 실패 → 기존 파일로 계속
+                        log(f"marcap {y} 갱신 실패({e}), 이전에 받은 파일을 씁니다.")
                         break
-                    f.write(chunk)
-            os.replace(tmp, p)
+                    if attempt == 3:
+                        raise
+                    time.sleep(10 * (attempt + 1))
         paths.append(p)
     return paths
 
