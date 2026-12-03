@@ -60,7 +60,7 @@ def _read_year(path, allowed, start, end):
     df = df.drop_duplicates(["Date", "Code"], keep="last")
     wide = {}
     for src, k in FIELDS.items():
-        wide[k] = df.pivot(index="Date", columns="Code", values=src).astype("float64")
+        wide[k] = df.pivot(index="Date", columns="Code", values=src).astype("float64" if k in ("C", "R") else "float32")
     dept = df["Dept"].astype(str)
     df["_admin"] = dept.str.contains("관리종목|투자주의환기", na=False)
     wide["ADMIN"] = df.pivot(index="Date", columns="Code", values="_admin").fillna(False).astype(bool)
@@ -71,7 +71,7 @@ def _read_year(path, allowed, start, end):
 
 
 def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2100-01-01", name="krx_marcap",
-                  keep_spac=False, threshold=0.01, index_from=None, log=print):
+                  keep_spac=False, threshold=0.01, index_from=None, log=print, chunk=400):
     allowed = sum((MARKET_MAP[m] for m in markets), [])
     s, e = pd.Timestamp(start), pd.Timestamp(end)
     parts, names, mks, spac = [], {}, [], set()
@@ -83,15 +83,34 @@ def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2
         parts.append(w); names.update(nm.to_dict()); mks.append(mk); spac |= sp
     if not parts:
         raise ValueError("해당 기간·시장의 marcap 자료가 없습니다.")
-    keys = parts[0].keys()
-    wide = {k: pd.concat([pt[k] for pt in parts], axis=0, sort=True).sort_index() for k in keys}
-    cols = wide["C"].columns
-    wide = {k: v.reindex(columns=cols) for k, v in wide.items()}
-    C = wide["C"].where(wide["C"] > 0)
-    raw = {"C": C, "R": wide["R"] / 100.0, "TV": (wide["TV"] / 1e8).where(C.notna())}
-    for k in ("O", "H", "L"):
-        raw[k] = wide[k].where(wide[k] > 0, C).where(C.notna())
-    adj, events = adjust_panels(raw, threshold)
+    keys = list(parts[0].keys())
+    wide = {}
+    for k in keys:                                     # 필드별로 이어 붙이고 연도 조각은 바로 해제
+        wide[k] = pd.concat([pt.pop(k) for pt in parts], axis=0, sort=True).sort_index()
+    del parts
+    cols = wide["C"].columns.sort_values()
+    idx_dates = wide["C"].index
+    wide = {k: v.reindex(index=idx_dates, columns=cols) for k, v in wide.items()}
+    # 수정주가: 종목끼리 독립이므로 chunk 종목씩 계산 (최대 메모리 절감)
+    adj = {k: [] for k in ("O", "H", "L", "C", "TV")}
+    ev_parts = []
+    for i in range(0, len(cols), chunk):
+        cc = cols[i:i + chunk]
+        C_ = wide["C"][cc].where(wide["C"][cc] > 0)
+        raw = {"C": C_, "R": wide["R"][cc] / 100.0, "TV": (wide["TV"][cc] / 1e8).where(C_.notna())}
+        for k in ("O", "H", "L"):
+            raw[k] = wide[k][cc].where(wide[k][cc] > 0, C_).where(C_.notna())
+        a, e_ = adjust_panels(raw, threshold)
+        for k in adj:
+            adj[k].append(a[k].astype("float32") if k == "TV" else a[k])   # 가격은 float64 유지
+        ev_parts.append(e_)
+        del raw, a
+    adj = {k: pd.concat(v, axis=1) for k, v in adj.items()}
+    events = pd.concat(ev_parts, ignore_index=True) if ev_parts else pd.DataFrame(columns=["date", "code", "factor"])
+    C = adj["C"]
+    R_all = wide.pop("R") / 100.0
+    for k in ("O", "H", "L", "C", "TV"):
+        wide.pop(k, None)
     mk = pd.concat(mks).groupby(level=[0, 1]).sum()
     std = {v: k for k, vs in MARKET_MAP.items() for v in vs}
     mk = mk.rename(index=lambda x: std.get(x, x), level=1).groupby(level=[0, 1]).sum()
@@ -103,8 +122,8 @@ def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2
     idx = {}
     for m in markets:
         mc = meta.index[meta["market"] == m]
-        r_ = raw["R"][mc]
-        w_ = capw[mc].where(r_.notna())
+        r_ = R_all[mc]
+        w_ = capw[mc].astype("float64").where(r_.notna())
         ret = (w_ * r_).sum(axis=1, min_count=1) / w_.sum(axis=1, min_count=1)
         idx[m] = 1000 * (1 + ret.fillna(0)).cumprod()
     index = pd.DataFrame(idx)
@@ -122,13 +141,14 @@ def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2
                 out.loc[after] = base.loc[lastd] * index.loc[after, pm] / index.loc[lastd, pm]
                 log(f"지수 {c}: {lastd.date()} 이후 {len(after)}일은 marcap 시가총액 가중 수익률로 이어 붙임")
             index[c] = out
+    del capw, R_all
     ds = Dataset(name=name, C=adj["C"][keep], H=adj["H"][keep], L=adj["L"][keep], O=adj["O"][keep],
                  TV=adj["TV"][keep], meta=meta, index=index, admin=wide["ADMIN"].reindex(index=C.index)[keep].fillna(False))
     ds.notes["source"] = "FinanceData/marcap"
     return ds, events[events.code.isin(keep)], len(spac)
 
 
-def ensure_web_dataset(data_dir, name="kospi_marcap", markets=("KOSPI",), start="2015-12-01", refresh=False, log=print):
+def ensure_web_dataset(data_dir, name="krx_marcap", markets=("KOSPI", "KOSDAQ"), start="2015-12-01", refresh=False, log=print):
     """데이터 폴더에 name 데이터셋이 없거나 refresh면 marcap을 받아 만든다. 만든 폴더 경로를 반환."""
     p = os.path.join(data_dir, name)
     if os.path.isfile(os.path.join(p, "C.parquet")) and not refresh:

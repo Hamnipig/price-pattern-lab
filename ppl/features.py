@@ -5,18 +5,23 @@
 from __future__ import annotations
 import numpy as np
 import pandas as pd
-from .data import Dataset
+from .data import Dataset, low_memory_mode
 
 
 class FeatureStore:
     def __init__(self, ds: Dataset):
         self.ds = ds
         self._c: dict = {}
+        self.lowmem = low_memory_mode()
         C = ds.C
         self.C, self.H, self.L, self.TV, self.O = C, ds.H, ds.L, ds.TV, ds.O
         self.R = C.pct_change(fill_method=None)
+        if self.lowmem:
+            self.R = self.R.astype("float32")
         self.tradable = (ds.TV > 0) & C.notna()
         self.HLC3 = (ds.H + ds.L + C) / 3
+        if self.lowmem:
+            self.HLC3 = self.HLC3.astype("float32")
         self.market = ds.market
         self.is_kosdaq = pd.DataFrame(np.repeat((self.market == "KOSDAQ").values[None, :], len(C), 0),
                                       index=C.index, columns=C.columns)
@@ -25,7 +30,10 @@ class FeatureStore:
 
     def _get(self, key, fn):
         if key not in self._c:
-            self._c[key] = fn()
+            v = fn()
+            if self.lowmem and isinstance(v, pd.DataFrame) and v.shape[1] > 10 and (v.dtypes == "float64").all():
+                v = v.astype("float32")                # 메모리 절반 (웹 무료 서버 한도 대응)
+            self._c[key] = v
         return self._c[key]
 
     # --- 가격 ---
@@ -69,7 +77,10 @@ class FeatureStore:
                 valid = R.notna()
                 num = (R > 0).astype(float) - (R < 0).astype(float)
             elif kind == "trend":
-                mf, ms = self.ma(fast), self.ma(slow)
+                # '전일보다 상승' 판정은 정밀도에 민감해 float64로 따로 계산 (캐시하지 않음)
+                C64 = C.astype("float64")
+                mf = C64.rolling(fast, min_periods=fast).mean()
+                ms = C64.rolling(slow, min_periods=slow).mean()
                 u = (mf > ms) & (mf.diff() > 0) & (ms.diff() > 0)
                 d = (mf < ms) & (mf.diff() < 0) & (ms.diff() < 0)
                 valid = ms.notna() & ms.shift(1).notna() & mask

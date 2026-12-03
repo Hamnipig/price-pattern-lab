@@ -22,6 +22,23 @@ import pandas as pd
 DATA_DIR = os.environ.get("PPL_DATA", "./data")
 
 
+def low_memory_mode() -> bool:
+    """메모리 한도가 작은 환경(예: Streamlit Community Cloud)이면 True.
+    PPL_LOWMEM=1/0 으로 강제할 수 있다. 저메모리 모드에서는 거래대금과 계산 지표를 float32로 저장해
+    메모리를 약 40% 줄이지만, 경계 사례 몇 건의 판정이 바뀌어 성과 수치가 소폭(관측상 연 ±0.2%p) 달라질 수 있다."""
+    env = os.environ.get("PPL_LOWMEM")
+    if env in ("0", "1"):
+        return env == "1"
+    for f in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            v = open(f).read().strip()
+            if v.isdigit() and int(v) < 4 * 1024 ** 3:
+                return True
+        except OSError:
+            pass
+    return False
+
+
 @dataclass
 class Dataset:
     name: str
@@ -95,6 +112,10 @@ def load_dataset(name: str, data_dir: str = DATA_DIR) -> Dataset:
         O=al(_rp(f"{p}/O.parquet")), sector=al(_rp(f"{p}/sector.parquet")), admin=al(_rp(f"{p}/admin.parquet")),
         meta=_rp(f"{p}/meta.parquet"), index=_rp(f"{p}/index.parquet"),
     )
+    for k in (("TV",) if low_memory_mode() else ()):  # 저메모리 모드: 거래대금 float32 (가격은 정밀도 유지)
+        v = getattr(ds, k)
+        if v is not None and (v.dtypes == "float64").all():
+            setattr(ds, k, v.astype("float32"))
     ds.index.index = pd.to_datetime(ds.index.index)
     ds.index = ds.index.reindex(C.index).ffill()
     for k in ("C", "H", "L", "TV"):

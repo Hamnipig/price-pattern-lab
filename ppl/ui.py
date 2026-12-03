@@ -31,7 +31,7 @@ def set_spec(spec):
     st.session_state["spec_ver"] += 1
 
 
-@st.cache_resource(show_spinner="데이터와 지표 캐시를 준비하는 중…")
+@st.cache_resource(show_spinner="데이터와 지표 캐시를 준비하는 중…", max_entries=1)   # 메모리 보호: 한 번에 데이터셋 1개만
 def get_store(data_dir: str, name: str) -> FeatureStore:
     return FeatureStore(load_dataset(name, data_dir))
 
@@ -49,7 +49,7 @@ def sidebar_dataset():
                 if os.environ.get("PPL_AUTO_MARCAP", "1") == "0":
                     raise RuntimeError("자동 수집 꺼짐(PPL_AUTO_MARCAP=0)")
                 from .marcap import ensure_web_dataset
-                with st.spinner("공개 marcap 데이터로 KOSPI 데이터셋을 만드는 중… (처음 한 번 1~2분)"):
+                with st.spinner("공개 marcap 데이터로 KOSPI+KOSDAQ 데이터셋을 만드는 중… (처음 한 번 1~2분)"):
                     ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
             except Exception as e:                       # 네트워크 불가 등 → 합성 샘플
                 st.warning(f"marcap 자동 수집 실패({type(e).__name__}). 합성 샘플 데이터로 대신합니다.")
@@ -65,6 +65,10 @@ def sidebar_dataset():
             ss["dataset"] = names[0]
         ss["dataset"] = st.selectbox("사용할 데이터셋", names, index=names.index(ss["dataset"]))
         st.caption(f"현재 전략: **{ss['spec']['name']}**")
+        from .data import low_memory_mode
+        if low_memory_mode():
+            st.caption("저메모리 모드(float32): 메모리 한도가 작은 서버라 지표를 절반 크기로 저장합니다. "
+                       "PC 결과와 연 수익률이 ±0.2%p 정도 다를 수 있습니다.")
     return get_store(ss["data_dir"], ss["dataset"])
 
 
