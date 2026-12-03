@@ -44,13 +44,20 @@ def sidebar_dataset():
         ss["data_dir"] = st.text_input("데이터 폴더", ss["data_dir"], help="환경변수 PPL_DATA로 기본값 지정")
         names = list_datasets(ss["data_dir"])
         if not names:
-            # 웹 배포(Streamlit Cloud) 첫 실행 등 데이터가 없을 때: 합성 샘플을 자동 생성
+            # 데이터가 없을 때(웹 첫 실행·잠자기 후 재시작): 공개 marcap으로 KOSPI 데이터셋을 자동 생성
             try:
-                with st.spinner("데이터셋이 없어 합성 샘플 데이터를 만드는 중…"):
+                if os.environ.get("PPL_AUTO_MARCAP", "1") == "0":
+                    raise RuntimeError("자동 수집 꺼짐(PPL_AUTO_MARCAP=0)")
+                from .marcap import ensure_web_dataset
+                with st.spinner("공개 marcap 데이터로 KOSPI 데이터셋을 만드는 중… (처음 한 번 1~2분)"):
+                    ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
+            except Exception as e:                       # 네트워크 불가 등 → 합성 샘플
+                st.warning(f"marcap 자동 수집 실패({type(e).__name__}). 합성 샘플 데이터로 대신합니다.")
+                try:
                     save_dataset(make_sample_dataset(), ss["data_dir"])
-                names = list_datasets(ss["data_dir"])
-            except OSError:
-                names = []
+                except OSError:
+                    pass
+            names = list_datasets(ss["data_dir"])
         if not names:
             st.warning("데이터셋이 없습니다. '데이터' 페이지에서 데이터셋 zip을 올리세요.")
             return None

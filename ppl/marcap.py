@@ -1,0 +1,131 @@
+"""FinanceData/marcap 공개 데이터 → 표준 데이터셋 (메모리 절약형, 연도별 처리).
+
+marcap(https://github.com/FinanceData/marcap)은 KRX 전 종목 일별 시세를 매일 쌓는 공개 저장소다.
+날짜마다 그날 상장 종목이 모두 들어 있어 상장폐지 종목이 포함된다. 로그인이 필요 없어
+웹 배포(Streamlit Cloud)에서도 앱이 스스로 데이터를 받아 만들 수 있다.
+"""
+from __future__ import annotations
+import os, glob, time, urllib.request
+import numpy as np
+import pandas as pd
+import pyarrow.parquet as pq
+from .data import Dataset, save_dataset
+from .krx import adjust_panels, normalize_code
+
+RAW_URL = "https://raw.githubusercontent.com/FinanceData/marcap/master/data/marcap-{year}.parquet"
+MARKET_MAP = {"KOSPI": ["KOSPI"], "KOSDAQ": ["KOSDAQ", "KOSDAQ GLOBAL"]}
+FIELDS = {"Open": "O", "High": "H", "Low": "L", "Close": "C", "Amount": "TV", "ChangesRatio": "R", "Marcap": "CAP"}
+
+
+def download_years(years, cache_dir, refresh_current=True, log=print):
+    """연도별 marcap parquet를 내려받아 cache_dir에 둔다. 올해 파일은 매번(또는 refresh_current) 새로 받는다."""
+    os.makedirs(cache_dir, exist_ok=True)
+    this_year = pd.Timestamp.today().year
+    paths = []
+    for y in years:
+        p = os.path.join(cache_dir, f"marcap-{y}.parquet")
+        stale = refresh_current and y >= this_year - 0 and (not os.path.isfile(p) or time.time() - os.path.getmtime(p) > 6 * 3600)
+        if not os.path.isfile(p) or stale:
+            tmp = p + ".tmp"
+            log(f"marcap {y} 내려받는 중…")
+            with urllib.request.urlopen(RAW_URL.format(year=y), timeout=120) as r, open(tmp, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            os.replace(tmp, p)
+        paths.append(p)
+    return paths
+
+
+def _read_year(path, allowed, start, end):
+    cols = ["Date", "Code", "Name", "Market", "Dept"] + list(FIELDS)
+    t = pq.read_table(path, columns=cols, filters=[("Market", "in", allowed)])
+    df = t.to_pandas(strings_to_categorical=True)
+    df = df[(df["Date"] >= start) & (df["Date"] <= end)]
+    if df.empty:
+        return None
+    df["Code"] = df["Code"].astype(str).map(normalize_code)
+    df = df.drop_duplicates(["Date", "Code"], keep="last")
+    wide = {}
+    for src, k in FIELDS.items():
+        wide[k] = df.pivot(index="Date", columns="Code", values=src).astype("float64")
+    dept = df["Dept"].astype(str)
+    df["_admin"] = dept.str.contains("관리종목|투자주의환기", na=False)
+    wide["ADMIN"] = df.pivot(index="Date", columns="Code", values="_admin").fillna(False).astype(bool)
+    names = df.groupby("Code", observed=True)["Name"].last().astype(str)
+    mk = df.groupby(["Code", "Market"], observed=True).size()
+    spac = set(df.loc[df["Name"].astype(str).str.contains("스팩") | dept.str.contains("SPAC", na=False), "Code"])
+    return wide, names, mk, spac
+
+
+def build_dataset(paths, markets=("KOSPI", "KOSDAQ"), start="2015-12-01", end="2100-01-01", name="krx_marcap",
+                  keep_spac=False, threshold=0.01, index_from=None, log=print):
+    allowed = sum((MARKET_MAP[m] for m in markets), [])
+    s, e = pd.Timestamp(start), pd.Timestamp(end)
+    parts, names, mks, spac = [], {}, [], set()
+    for p in sorted(paths):
+        r = _read_year(p, allowed, s, e)
+        if r is None:
+            continue
+        w, nm, mk, sp = r
+        parts.append(w); names.update(nm.to_dict()); mks.append(mk); spac |= sp
+    if not parts:
+        raise ValueError("해당 기간·시장의 marcap 자료가 없습니다.")
+    keys = parts[0].keys()
+    wide = {k: pd.concat([pt[k] for pt in parts], axis=0, sort=True).sort_index() for k in keys}
+    cols = wide["C"].columns
+    wide = {k: v.reindex(columns=cols) for k, v in wide.items()}
+    C = wide["C"].where(wide["C"] > 0)
+    raw = {"C": C, "R": wide["R"] / 100.0, "TV": (wide["TV"] / 1e8).where(C.notna())}
+    for k in ("O", "H", "L"):
+        raw[k] = wide[k].where(wide[k] > 0, C).where(C.notna())
+    adj, events = adjust_panels(raw, threshold)
+    mk = pd.concat(mks).groupby(level=[0, 1]).sum()
+    std = {v: k for k, vs in MARKET_MAP.items() for v in vs}
+    mk = mk.rename(index=lambda x: std.get(x, x), level=1).groupby(level=[0, 1]).sum()
+    market = mk.groupby(level=0).idxmax().map(lambda t: t[1])
+    keep = cols if keep_spac else cols.difference(list(spac))
+    meta = pd.DataFrame({"name": pd.Series(names).reindex(keep), "market": market.reindex(keep)})
+    # 지수: 전일 시가총액 가중 일간 수익률(가격지수, 배당 미포함)
+    capw = wide["CAP"].shift(1)
+    idx = {}
+    for m in markets:
+        mc = meta.index[meta["market"] == m]
+        r_ = raw["R"][mc]
+        w_ = capw[mc].where(r_.notna())
+        ret = (w_ * r_).sum(axis=1, min_count=1) / w_.sum(axis=1, min_count=1)
+        idx[m] = 1000 * (1 + ret.fillna(0)).cumprod()
+    index = pd.DataFrame(idx)
+    index["BENCH"] = index["KOSPI"] if "KOSPI" in index else index.iloc[:, 0]
+    if index_from:
+        ref = pd.read_parquet(os.path.join(index_from, "index.parquet"))
+        ref.index = pd.to_datetime(ref.index)
+        for c in ref.columns:
+            base = ref[c].dropna()
+            pm = "KOSDAQ" if (c == "KOSDAQ" and "KOSDAQ" in index) else ("KOSPI" if "KOSPI" in index else index.columns[0])
+            out = base.reindex(index.index)
+            lastd = base.index.max()
+            after = index.index[index.index > lastd]
+            if len(after) and lastd in index.index:
+                out.loc[after] = base.loc[lastd] * index.loc[after, pm] / index.loc[lastd, pm]
+                log(f"지수 {c}: {lastd.date()} 이후 {len(after)}일은 marcap 시가총액 가중 수익률로 이어 붙임")
+            index[c] = out
+    ds = Dataset(name=name, C=adj["C"][keep], H=adj["H"][keep], L=adj["L"][keep], O=adj["O"][keep],
+                 TV=adj["TV"][keep], meta=meta, index=index, admin=wide["ADMIN"].reindex(index=C.index)[keep].fillna(False))
+    ds.notes["source"] = "FinanceData/marcap"
+    return ds, events[events.code.isin(keep)], len(spac)
+
+
+def ensure_web_dataset(data_dir, name="kospi_marcap", markets=("KOSPI",), start="2015-12-01", refresh=False, log=print):
+    """데이터 폴더에 name 데이터셋이 없거나 refresh면 marcap을 받아 만든다. 만든 폴더 경로를 반환."""
+    p = os.path.join(data_dir, name)
+    if os.path.isfile(os.path.join(p, "C.parquet")) and not refresh:
+        return p
+    years = range(pd.Timestamp(start).year, pd.Timestamp.today().year + 1)
+    paths = download_years(years, os.path.join(data_dir, "_marcap_cache"), refresh_current=True, log=log)
+    ds, events, _ = build_dataset(paths, markets, start, name=name, log=log)
+    save_dataset(ds, data_dir)
+    events.to_csv(os.path.join(p, "corporate_actions.csv"), index=False, encoding="utf-8-sig")
+    return p

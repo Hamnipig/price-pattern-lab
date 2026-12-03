@@ -29,6 +29,7 @@ def test_backtest_button(sample_dir, monkeypatch):
 
 def test_auto_sample_when_empty(tmp_path, monkeypatch):
     monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("PPL_AUTO_MARCAP", "0")          # CI에서 marcap 다운로드 생략
     at = AppTest.from_file(os.path.join(ROOT, "app.py"), default_timeout=300)
     at.session_state["data_dir"] = str(tmp_path / "empty")
     at.run()

@@ -75,6 +75,28 @@ else:
         st.caption("분위수는 그날까지의 값만 쓰는 확장 윈도우(252일 이후). 이후 20일 수익률은 구간이 겹치므로 탐색용입니다.")
 
 st.divider()
+st.subheader("공개 데이터(marcap)로 만들기·갱신")
+st.markdown("[FinanceData/marcap](https://github.com/FinanceData/marcap)은 KRX 전 종목 일별 시세를 매일 쌓는 공개 저장소입니다. "
+            "상장폐지 종목과 관리종목 지정이 들어 있고, 로그인 없이 받을 수 있습니다. 올해 파일만 새로 받으므로 갱신은 빠릅니다.")
+cc = st.columns(2)
+if cc[0].button("KOSPI 데이터셋 만들기/최신으로 갱신 (kospi_marcap)", width="stretch"):
+    from ppl.marcap import ensure_web_dataset
+    with st.spinner("marcap 받는 중…"):
+        ensure_web_dataset(st.session_state["data_dir"], refresh=True, log=lambda *a: None)
+    st.cache_resource.clear()
+    st.session_state["dataset"] = "kospi_marcap"
+    st.rerun()
+if cc[1].button("KOSPI+KOSDAQ 데이터셋 만들기 (krx_marcap · 메모리 약 3GB 필요, PC 권장)", width="stretch"):
+    from ppl.marcap import ensure_web_dataset
+    with st.spinner("marcap 받는 중…"):
+        ensure_web_dataset(st.session_state["data_dir"], name="krx_marcap", markets=("KOSPI", "KOSDAQ"), refresh=True, log=lambda *a: None)
+    st.cache_resource.clear()
+    st.session_state["dataset"] = "krx_marcap"
+    st.rerun()
+st.caption("웹(Streamlit Cloud)은 12시간 접속이 없으면 잠들고 저장 공간이 초기화됩니다. 다시 열면 KOSPI 데이터셋을 자동으로 다시 만듭니다. "
+           "지수는 시가총액 가중 대용지수(가격지수, 배당 미포함)라 벤치마크 수익률이 TR 지수보다 낮게 나옵니다.")
+
+st.divider()
 st.subheader("데이터셋 올리기 (웹 배포용)")
 st.markdown("PC에서 `scripts/convert_dataguide.py`로 만든 데이터셋 폴더(`C.parquet`, `meta.parquet` … 이 들어 있는 폴더)를 "
             "**zip으로 압축해** 올립니다. 올린 데이터는 이 앱 서버의 임시 저장소에만 들어가며, 서버가 재시작되면 사라집니다.")

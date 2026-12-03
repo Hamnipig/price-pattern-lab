@@ -16,7 +16,10 @@ GitHub는 코드만 보관하므로, 화면 링크는 Streamlit Community Cloud�
 2. Repository `Hamnipig/price-pattern-lab`, Branch `main`, Main file path `app.py` → **Deploy**
 3. 몇 분 뒤 `https://<이름>.streamlit.app` 링크가 생깁니다. 저장소가 Private이면 앱도 기본으로 본인만 볼 수 있고, Settings → Sharing에서 볼 사람을 초대합니다.
 
-배포된 앱은 처음에 **합성 샘플 데이터**로 뜹니다. 실데이터는 '데이터' 페이지에서 변환한 데이터셋 폴더를 zip으로 올리면 그 세션 동안 쓸 수 있습니다 (서버 재시작 시 사라짐). 데이터 제공사 약관상 외부 서버 업로드가 어려우면 로컬 실행(`streamlit run app.py` → http://localhost:8501)을 쓰세요.
+**데이터는 올릴 필요가 없습니다.** 앱이 처음 열릴 때(그리고 12시간 미접속으로 잠들었다 깨어날 때) 공개 저장소 marcap에서
+KOSPI 상장폐지 포함 데이터셋(`kospi_marcap`)을 스스로 받아 만듭니다 (약 1~2분). '데이터' 페이지의 갱신 버튼은 올해 파일만 새로 받습니다.
+지수는 시가총액 가중 대용지수(가격지수, 배당 미포함)입니다. KOSPI+KOSDAQ 데이터셋은 메모리가 약 3GB 필요해 웹 무료 한도를 넘을 수 있으므로 PC에서 쓰세요.
+DataGuide 데이터는 외부 서버에 올리지 말고 PC에서(`streamlit run app.py` → http://localhost:8501) 쓰는 것을 권합니다.
 
 ## 빠른 시작 (로컬)
 
