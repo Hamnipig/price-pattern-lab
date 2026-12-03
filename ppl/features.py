@@ -46,6 +46,55 @@ class FeatureStore:
         """직전 n일(t 미포함) 최고 종가."""
         return self._get(("hh", n), lambda: self.C.shift(1).rolling(n, min_periods=n).max())
 
+    def hh_high_prev(self, n):
+        """직전 n일(t 미포함) 최고 '고가'."""
+        return self._get(("hhh", n), lambda: self.H.shift(1).rolling(n, min_periods=n).max())
+
+    def ema(self, n):
+        return self._get(("ema", n), lambda: self.C.ewm(span=n, adjust=False, min_periods=n).mean())
+
+    def mom_skip(self, n, skip):
+        """Skip-k 모멘텀: C(t-skip)/C(t-n) - 1 (예: 12개월 수익률에서 최근 1개월 제외)."""
+        return self._get(("momskip", n, skip), lambda: self.C.shift(skip) / self.C.shift(n) - 1)
+
+    # --- 시장 폭 (종목을 한 표씩 세는 bottom-up 지표, 단위 %) ---
+    def breadth(self, kind, mask, mask_key, fast=20, slow=40, ma_n=200, hl_n=252, smooth=1):
+        """시장별 시장 폭 시계열. 반환 DataFrame(index=날짜, columns=시장).
+        kind: net_adv (순상승비율) | trend (추세 폭) | above_ma (N일선 위 비중) | hi_lo (신고가−신저가)."""
+        key = ("breadth", kind, fast, slow, ma_n, hl_n, smooth, mask_key)
+        def f():
+            C = self.C
+            if kind == "net_adv":
+                R = self.R.where(mask)
+                valid = R.notna()
+                num = (R > 0).astype(float) - (R < 0).astype(float)
+            elif kind == "trend":
+                mf, ms = self.ma(fast), self.ma(slow)
+                u = (mf > ms) & (mf.diff() > 0) & (ms.diff() > 0)
+                d = (mf < ms) & (mf.diff() < 0) & (ms.diff() < 0)
+                valid = ms.notna() & ms.shift(1).notna() & mask
+                num = u.astype(float) - d.astype(float)
+            elif kind == "above_ma":
+                m = self.ma(ma_n)
+                valid = m.notna() & mask
+                num = (C > m).astype(float)
+            elif kind == "hi_lo":
+                hi = C.rolling(hl_n, min_periods=hl_n).max()
+                lo = C.rolling(hl_n, min_periods=hl_n).min()
+                valid = hi.notna() & mask
+                num = (C >= hi).astype(float) - (C <= lo).astype(float)
+            else:
+                raise KeyError(kind)
+            num = num.where(valid)
+            out = {}
+            for mk in self.market.unique():
+                cols = self.market.index[self.market == mk]
+                n_ = valid[cols].sum(axis=1)
+                v = 100 * num[cols].sum(axis=1) / n_.where(n_ >= 20)
+                out[mk] = v.rolling(smooth, min_periods=smooth).mean() if smooth > 1 else v
+            return pd.DataFrame(out)
+        return self._get(key, f)
+
     def ll_prev(self, n):
         return self._get(("ll", n), lambda: self.C.shift(1).rolling(n, min_periods=n).min())
 

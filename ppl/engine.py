@@ -47,7 +47,10 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
     stop_k = ex["trailing_atr"]["k"] if tr_on else sz.get("stop_k", 2.5)
     mcap = {"KOSPI": 1.0, "KOSDAQ": pf.get("kosdaq_cap", 1.0)}
 
+    ratchet = tr_on and bool(ex["trailing_atr"].get("ratchet", False))
+    EXPO = sig.exposure.reindex(dates).fillna(1.0) if sig.exposure is not None else None
     sh = np.zeros(N); epx = np.zeros(N); eatr = np.zeros(N); peak = np.zeros(N); ent_t = np.full(N, -1)
+    stop = np.full(N, -np.inf)
     cash = 1.0
     navs, gross_h, npos_h, cost_h = [], [], [], []
     trades = []
@@ -86,6 +89,12 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
             mv_prev = sh * np.nan_to_num(Cff[d - 1])
             gross_now = mv_prev.sum() / nav_prev
             mkt_w = {m: mv_prev[mk == m].sum() / nav_prev for m in mcap}
+            if EXPO is not None:                                  # 신호일(t−1) 시장 폭 노출 배수
+                e_m = {m: float(EXPO[m].iloc[d - 1]) if m in EXPO else 1.0 for m in mcap}
+                cap_m = {m: mcap[m] * e_m[m] for m in mcap}
+                gross_cap = pf["max_gross"] * max(e_m.values())
+            else:
+                cap_m, gross_cap = mcap, pf["max_gross"]
             for i, (w, _) in sorted(pend_buy.items(), key=lambda kv: -kv[1][1]):
                 px = Pex[d, i]
                 if sh[i] > 0 or not TRD[d, i] or not np.isfinite(px):
@@ -95,7 +104,7 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
                     continue
                 if Hv[d, i] == Lv[d, i] and Cv[d, i] / pc - 1 >= xc["limit"]:
                     continue
-                w = min(w, pf["max_gross"] - gross_now, mcap[mk[i]] - mkt_w[mk[i]])
+                w = min(w, gross_cap - gross_now, cap_m[mk[i]] - mkt_w[mk[i]])
                 if w < 0.0025:
                     continue
                 val = min(w * nav_prev, cash / (1 + buy_c[i]))
@@ -105,6 +114,7 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
                 cash -= val + c; cost_paid += c; turnover += val
                 sh[i] = val / px; epx[i] = px; eatr[i] = ATR20[d - 1, i]
                 peak[i] = max(px, Cv[d, i]) if np.isfinite(Cv[d, i]) else px; ent_t[i] = d
+                stop[i] = -np.inf
                 gross_now += w; mkt_w[mk[i]] += w
             pend_buy = {}
         # (4) 평가
@@ -124,10 +134,17 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
             if not np.isfinite(c_):
                 continue
             peak[i] = max(peak[i], c_)
+            trail_hit = False
+            if tr_on:
+                lvl = peak[i] - ex["trailing_atr"]["k"] * ATRt[d, i]
+                if ratchet:                                   # 손절선은 올라가기만 한다
+                    stop[i] = max(stop[i], lvl) if np.isfinite(lvl) else stop[i]
+                    lvl = stop[i]
+                trail_hit = c_ < lvl
             why = None
             if STX[d, i]:
                 why = "rule"
-            elif tr_on and c_ < peak[i] - ex["trailing_atr"]["k"] * ATRt[d, i]:
+            elif trail_hit:
                 why = "trail"
             elif ex["fixed_stop_atr"]["on"] and c_ < epx[i] - ex["fixed_stop_atr"]["k"] * eatr[i]:
                 why = "stop"

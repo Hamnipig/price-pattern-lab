@@ -9,7 +9,7 @@ import streamlit as st
 
 from .data import list_datasets, load_dataset, make_sample_dataset, save_dataset, DATA_DIR
 from .features import FeatureStore
-from .strategy import GATES, TRIGGERS, RANK_FACTORS, EXITS, MARKETS, default_spec
+from .strategy import GATES, TRIGGERS, RANK_FACTORS, EXITS, MARKETS, default_spec, BREADTH_KINDS, DEFAULT_BREADTH
 from .presets import BUILTIN, list_user_strategies, load_strategy
 
 ACCENT = "#2f6fdf"
@@ -110,6 +110,52 @@ def strategy_editor(spec: dict, markets: list[str]):
         spec["regime"]["source"] = st.radio("국면 판정 지수", src, index=src.index(spec["regime"].get("source", "own")),
                                             format_func=lambda x: "시장별 자기 지수 (KOSPI200 / KOSDAQ150)" if x == "own" else "모든 종목에 KOSPI 지수",
                                             horizontal=True, key=k("reg_src"))
+
+    with st.expander("①-2 시장 폭 (Breadth) — 국면 필터 / 노출 조절", expanded=False):
+        b = spec.setdefault("breadth", dict(DEFAULT_BREADTH))
+        for kk, vv in DEFAULT_BREADTH.items():
+            b.setdefault(kk, vv)
+        b["on"] = st.checkbox("시장 폭 사용", b["on"], key=k("b_on"),
+                              help="종목을 한 표씩 세는 bottom-up 지표. 강의 4강·시장폭 리서치의 정의를 따릅니다.")
+        if b["on"]:
+            kinds = list(BREADTH_KINDS)
+            b["kind"] = st.selectbox("지표", kinds, index=kinds.index(b["kind"]), format_func=lambda x: BREADTH_KINDS[x],
+                                     key=k("b_kind"))
+            c = st.columns(4)
+            if b["kind"] == "trend":
+                b["fast"] = int(c[0].number_input("MA 빠름", 5, 120, int(b["fast"]), 5, key=k("b_f")))
+                b["slow"] = int(c[1].number_input("MA 느림", 10, 250, int(b["slow"]), 5, key=k("b_s")))
+            elif b["kind"] == "above_ma":
+                b["ma_n"] = int(c[0].number_input("N일선", 10, 300, int(b["ma_n"]), 10, key=k("b_man")))
+            elif b["kind"] == "hi_lo":
+                b["hl_n"] = int(c[0].number_input("신고가·신저가 기간(일)", 20, 252, int(b["hl_n"]), 10, key=k("b_hl")))
+            b["smooth"] = int(c[2].number_input("평활 이동평균(일, 1=없음)", 1, 60, int(b["smooth"]), 1, key=k("b_sm")))
+            b["universe"] = c[3].radio("집계 대상", ["all", "liquid"], index=["all", "liquid"].index(b["universe"]),
+                                       format_func=lambda x: "보통주 전체" if x == "all" else "유니버스(거래대금 하한 통과)",
+                                       key=k("b_u"))
+            b["source"] = st.radio("어느 시장의 폭으로 판정?", ["own", "KOSPI"], index=["own", "KOSPI"].index(b.get("source", "own")),
+                                   format_func=lambda x: "종목이 속한 시장" if x == "own" else "모두 KOSPI 폭", horizontal=True, key=k("b_src"))
+            b["mode"] = st.radio("사용 방식", ["gate", "scale"], index=["gate", "scale"].index(b["mode"]),
+                                 format_func=lambda x: "국면 필터 (폭이 나쁘면 신규 매수 중단)" if x == "gate" else "노출 조절 (폭 분위수에 비례해 총 노출 한도 축소)",
+                                 horizontal=True, key=k("b_mode"))
+            c = st.columns(4)
+            if b["mode"] == "gate":
+                b["rule"] = c[0].radio("임계값 기준", ["quantile", "level"], index=["quantile", "level"].index(b["rule"]),
+                                       format_func=lambda x: "확장 윈도우 분위수" if x == "quantile" else "절대 수준(%)", key=k("b_rule"))
+                q = b["rule"] == "quantile"
+                if q and abs(b["off_below"]) > 1:
+                    b["off_below"], b["on_above"] = 0.2, 0.2
+                b["off_below"] = c[1].number_input("이 값 이하면 꺼짐", -100.0, 100.0, float(b["off_below"]), 0.05 if q else 5.0, key=k("b_off"),
+                                                   help="분위수 기준이면 0~1 (예: 0.2 = 하위 20%)")
+                b["on_above"] = c[2].number_input("꺼진 뒤 이 값 이상이면 다시 켜짐", -100.0, 100.0, float(b["on_above"]), 0.05 if q else 5.0,
+                                                  key=k("b_on_th"), help="꺼짐 기준보다 크게 두면 히스테리시스로 휩쏘를 줄입니다")
+                b["exit_all"] = c[3].checkbox("꺼지면 보유 종목도 매도", b["exit_all"], key=k("b_exit"))
+            else:
+                b["scale_lo"] = c[0].number_input("노출 0%가 되는 분위수", 0.0, 1.0, float(b["scale_lo"]), 0.05, key=k("b_lo"))
+                b["scale_hi"] = c[1].number_input("노출 100%가 되는 분위수", 0.0, 1.0, float(b["scale_hi"]), 0.05, key=k("b_hi"))
+                b["scale_floor"] = c[2].number_input("최소 노출", 0.0, 1.0, float(b.get("scale_floor", 0.0)), 0.05, key=k("b_fl"))
+                st.caption("노출 조절은 신규 매수 한도에만 적용됩니다 (보유 종목을 강제로 줄이지 않음).")
+            b["min_obs"] = int(c[3].number_input("분위수 계산 최소 관측일", 60, 1000, int(b["min_obs"]), 21, key=k("b_mo")))
 
     with st.expander("② 필수 관문 (Gate) — 모두 만족해야 후보", expanded=True):
         scopes = ["ALL"] + [m for m in MARKETS if m in markets]

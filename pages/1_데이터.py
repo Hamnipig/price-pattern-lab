@@ -44,6 +44,36 @@ else:
                       margin=dict(l=10, r=10, t=40, b=10))
     st.plotly_chart(fig, width="stretch")
 
+    st.subheader("시장 폭 (Breadth) 탐색")
+    from ppl.strategy import BREADTH_KINDS
+    c = st.columns(5)
+    kind = c[0].selectbox("지표", list(BREADTH_KINDS), format_func=lambda x: BREADTH_KINDS[x].split(":")[0])
+    fast = c[1].number_input("MA 빠름 / N일선 / 기간", 5, 300, 20 if kind == "trend" else (200 if kind == "above_ma" else 252), 5)
+    slow = c[2].number_input("MA 느림 (추세 폭)", 10, 300, 40, 5)
+    smooth = c[3].number_input("평활(일)", 1, 60, 1, 1)
+    uni = c[4].radio("집계 대상", ["all", "liquid"], format_func=lambda x: "보통주 전체" if x == "all" else f"거래대금 ≥ {tv_min}억")
+    mask = (fs.tradable & fs.is_common) if uni == "all" else (base & fs.is_common)
+    br = fs.breadth(kind, mask, f"page:{uni}:{tv_min}", int(fast), int(slow), int(fast), int(fast), int(smooth))
+    st.caption(BREADTH_KINDS[kind])
+    from plotly.subplots import make_subplots
+    for m in br.columns:
+        s_ = br[m].dropna()
+        if s_.empty:
+            continue
+        idx_ = ds.index_for(m).reindex(s_.index)
+        pr = s_.expanding(min_periods=252).rank(pct=True)
+        f2 = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.55, 0.45], vertical_spacing=0.04)
+        f2.add_trace(go.Scatter(x=idx_.index, y=idx_, name=f"{m} 지수", line=dict(color=GREY)), 1, 1)
+        f2.add_trace(go.Scatter(x=s_.index, y=s_, name="시장 폭(%)", line=dict(color=ACCENT), fill="tozeroy"), 2, 1)
+        f2.update_layout(height=420, margin=dict(l=10, r=10, t=40, b=10), hovermode="x unified",
+                         title=f"{m} · 현재 {s_.iloc[-1]:.1f}% (확장 윈도우 분위수 {pr.iloc[-1]:.0%}) · {s_.index[-1].date()}")
+        st.plotly_chart(f2, width="stretch")
+        fwd = idx_.shift(-20) / idx_ - 1
+        tbl = pd.DataFrame({"폭 분위수": pd.cut(pr, [0, .2, .4, .6, .8, 1.0], labels=["하위20%", "20~40", "40~60", "60~80", "상위20%"]),
+                            "이후 20일 지수수익률": fwd}).dropna().groupby("폭 분위수", observed=True)["이후 20일 지수수익률"].agg(["mean", "median", "count"])
+        st.dataframe(tbl.style.format({"mean": "{:.2%}", "median": "{:.2%}"}), width="stretch")
+        st.caption("분위수는 그날까지의 값만 쓰는 확장 윈도우(252일 이후). 이후 20일 수익률은 구간이 겹치므로 탐색용입니다.")
+
 st.divider()
 st.subheader("데이터셋 올리기 (웹 배포용)")
 st.markdown("PC에서 `scripts/convert_dataguide.py`로 만든 데이터셋 폴더(`C.parquet`, `meta.parquet` … 이 들어 있는 폴더)를 "

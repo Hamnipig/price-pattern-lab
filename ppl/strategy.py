@@ -39,11 +39,14 @@ GATES = {
                       params=dict(min_px=(1000, 0, 10000, 500))),
     "uptrend_only_long": dict(label="장기 추세 위 (역추세용)", desc="P > MA n (상승 추세 안의 눌림만)",
                               params=dict(n=(200, 50, 300, 10))),
+    "rel_strength": dict(label="상대강도 상위 N (Skip-1M 모멘텀)", desc="전일(t−1) 기준 C(t−skip)/C(t−n)−1 순위가 유니버스 상위 top 안",
+                         params=dict(n=(252, 60, 252, 21), skip=(21, 0, 63, 1), top=(60, 10, 300, 10))),
+    "ema_trend": dict(label="EMA 추세", desc="P > EMA n (지연이 짧은 지수이동평균)", params=dict(n=(50, 5, 250, 5))),
 }
 
 TRIGGERS = {
-    "breakout": dict(label="N일 신고가 돌파 + 거래대금", desc="P > 직전 n일 최고 종가, tv_lo < TV/TVMA < tv_hi",
-                     params=dict(n=(20, 5, 120, 5), tv_lo=(1.5, 0.0, 5.0, 0.1), tv_hi=(5.0, 1.5, 50.0, 0.5))),
+    "breakout": dict(label="N일 신고가 돌파 + 거래대금", desc="P > 직전 n일 최고 종가(또는 고가: use_high), tv_lo < TV/TVMA < tv_hi (tv_lo=0이면 거래대금 조건 없음)",
+                     params=dict(n=(20, 5, 120, 5), tv_lo=(1.5, 0.0, 5.0, 0.1), tv_hi=(5.0, 1.5, 1e9, 0.5), use_high=(False,))),
     "breakout_confirm": dict(label="돌파 후 안착 확인", desc="t-1 돌파(+거래대금 급증) → t 돌파선 위 & TV ≥ 20일 평균",
                              params=dict(n=(20, 5, 120, 5), tv_lo=(1.5, 0.0, 5.0, 0.1), tv_hi=(5.0, 1.5, 50.0, 0.5))),
     "volume_surge": dict(label="거래대금 급증", desc="tv_lo < TV/TVMA < tv_hi, (선택) 양봉",
@@ -72,8 +75,8 @@ RANK_FACTORS = {
 
 EXITS = {
     "ma_break": dict(label="이동평균 이탈", desc="P < MA n", params=dict(n=(50, 5, 200, 5))),
-    "trailing_atr": dict(label="추적 손절 (ATR)", desc="P < 보유 중 최고 종가 − k·ATR",
-                         params=dict(k=(2.5, 1.0, 6.0, 0.25), atr_n=(20, 10, 60, 5))),
+    "trailing_atr": dict(label="추적 손절 (ATR)", desc="P < 보유 중 최고 종가 − k·ATR (ratchet: 손절선 하향 금지)",
+                         params=dict(k=(2.5, 1.0, 6.0, 0.25), atr_n=(20, 5, 60, 5), ratchet=(False,))),
     "fixed_stop_atr": dict(label="고정 손절 (ATR)", desc="P < 진입가 − k·ATR", params=dict(k=(2.0, 1.0, 6.0, 0.25))),
     "fixed_stop_pct": dict(label="고정 손절 (%)", desc="P < 진입가 × (1 − pct)", params=dict(pct=(0.08, 0.02, 0.3, 0.01))),
     "take_profit_pct": dict(label="목표 수익 (%)", desc="P > 진입가 × (1 + pct)", params=dict(pct=(0.2, 0.02, 1.0, 0.01))),
@@ -86,12 +89,25 @@ EXITS = {
 
 MARKETS = ("KOSPI", "KOSDAQ")
 
+BREADTH_KINDS = {
+    "trend": "추세 폭: (추세 상승 − 추세 하락) ÷ 판정 종목. 상승 = MA빠름>MA느림 & 두 선 모두 전일보다 상승",
+    "net_adv": "순상승비율: (상승 종목 − 하락 종목) ÷ 유효 종목",
+    "above_ma": "N일선 위 종목 비중",
+    "hi_lo": "신고가 − 신저가: (N일 신고가 종목 − N일 신저가 종목) ÷ 유효 종목",
+}
+
+DEFAULT_BREADTH = {"on": False, "kind": "trend", "fast": 20, "slow": 40, "ma_n": 200, "hl_n": 252, "smooth": 1,
+                   "universe": "all", "source": "own", "mode": "gate", "rule": "quantile",
+                   "off_below": 0.2, "on_above": 0.2, "scale_lo": 0.1, "scale_hi": 0.5, "scale_floor": 0.0,
+                   "min_obs": 252, "exit_all": False}
+
 
 def default_spec(name="새 전략"):
     return {
         "name": name,
         "universe": {"tv_min_eok": 50.0, "common_only": True, "exclude_admin": True},
         "regime": {"on": True, "ma": 200, "source": "own"},
+        "breadth": dict(DEFAULT_BREADTH),
         "gates": {"ALL": {k: {"on": False, **{p: v[0] for p, v in m["params"].items()}} for k, m in GATES.items()},
                   "KOSPI": {}, "KOSDAQ": {}},
         "trigger": {m: {"type": "breakout", **{p: v[0] for p, v in TRIGGERS["breakout"]["params"].items()}} for m in MARKETS},
@@ -146,6 +162,19 @@ def tunable_params(spec) -> dict:
                 out[f"exits.{k}.{p}"] = (b[p],) + meta[1:]
     if spec["regime"]["on"]:
         out["regime.ma"] = (spec["regime"]["ma"], 50, 300, 10)
+    b = spec.get("breadth", {})
+    if b.get("on"):
+        if b["mode"] == "gate":
+            q = b["rule"] == "quantile"
+            out["breadth.off_below"] = (b["off_below"], 0.0 if q else -100.0, 1.0 if q else 100.0, 0.05 if q else 5.0)
+            out["breadth.on_above"] = (b["on_above"], 0.0 if q else -100.0, 1.0 if q else 100.0, 0.05 if q else 5.0)
+        else:
+            out["breadth.scale_lo"] = (b["scale_lo"], 0.0, 1.0, 0.05)
+            out["breadth.scale_hi"] = (b["scale_hi"], 0.0, 1.0, 0.05)
+        if b["kind"] == "trend":
+            out["breadth.fast"] = (b["fast"], 5, 60, 5)
+            out["breadth.slow"] = (b["slow"], 10, 120, 5)
+        out["breadth.smooth"] = (b["smooth"], 1, 60, 1)
     out["universe.tv_min_eok"] = (spec["universe"]["tv_min_eok"], 0, 500, 10)
     s = spec["sizing"]
     if s["method"] == "risk":
@@ -165,6 +194,8 @@ class Signals:
     state_exit: pd.DataFrame
     regime: pd.DataFrame
     base: pd.DataFrame
+    exposure: pd.DataFrame | None = None      # 날짜 × 시장, 0~1 (시장 폭 '노출 조절' 모드)
+    breadth: pd.DataFrame | None = None       # 날짜 × 시장, 시장 폭 값(%)
 
 
 def _gate(fs: FeatureStore, k, p, base):
@@ -189,6 +220,11 @@ def _gate(fs: FeatureStore, k, p, base):
         return C >= p["min_px"]
     if k == "uptrend_only_long":
         return C > fs.ma(int(p["n"]))
+    if k == "rel_strength":
+        r = fs.mom_skip(int(p["n"]), int(p["skip"])).where(base).rank(axis=1, ascending=False)
+        return r.shift(1) <= p["top"]                       # 필터는 t−1 확정
+    if k == "ema_trend":
+        return C > fs.ema(int(p["n"]))
     raise KeyError(k)
 
 
@@ -198,8 +234,11 @@ def _trigger(fs: FeatureStore, t):
         n = int(t["n"])
         tvr = fs.tv_ratio(20)
         surge = (tvr > t["tv_lo"]) & (tvr < t["tv_hi"])
+        if t.get("tv_lo", 0) <= 0:
+            surge = pd.DataFrame(True, index=C.index, columns=C.columns)
         if typ == "breakout":
-            return (C > fs.hh_prev(n)) & surge
+            lvl = fs.hh_high_prev(n) if t.get("use_high") else fs.hh_prev(n)
+            return (C > lvl) & surge
         lvl = fs.hh_prev(n).shift(1)
         brk = (C.shift(1) > lvl) & surge.shift(1, fill_value=False)
         return brk & (C > lvl) & (fs.TV >= fs.tvma(20).shift(1))
@@ -270,6 +309,54 @@ def regime_mask(fs: FeatureStore, spec):
     return out
 
 
+def _hysteresis(b: pd.Series, off_th: pd.Series, on_th: pd.Series) -> pd.Series:
+    """b ≤ off_th 이면 꺼짐, 꺼진 뒤에는 b ≥ on_th 가 돼야 다시 켜짐. 임계값이 아직 없으면 켜짐."""
+    state, out = True, []
+    for v, lo, hi in zip(b.values, off_th.values, on_th.values):
+        if np.isnan(v) or np.isnan(lo):
+            out.append(state if not np.isnan(v) else True)
+            continue
+        if state and v <= lo:
+            state = False
+        elif not state and v >= hi:
+            state = True
+        out.append(state)
+    return pd.Series(out, index=b.index)
+
+
+def breadth_signals(fs: FeatureStore, spec, base):
+    """시장 폭 → (신규 매수 허용 mask[날짜×종목], 노출 배수[날짜×시장], 폭 값[날짜×시장]).
+    분위수는 그날까지의 값만 쓰는 확장 윈도우(min_obs 이후)로 계산해 미래 정보를 쓰지 않는다."""
+    b = {**DEFAULT_BREADTH, **spec.get("breadth", {})}
+    C = fs.C
+    mask = base if b["universe"] == "liquid" else (fs.tradable & fs.is_common)
+    mkey = f"liquid:{spec['universe']['tv_min_eok']}:{spec['universe'].get('common_only')}" if b["universe"] == "liquid" else "all"
+    br = fs.breadth(b["kind"], mask, mkey, int(b["fast"]), int(b["slow"]), int(b["ma_n"]), int(b["hl_n"]), int(b["smooth"]))
+    allow = pd.DataFrame(True, index=C.index, columns=C.columns)
+    expo = pd.DataFrame(1.0, index=C.index, columns=br.columns)
+    for m in br.columns:
+        src = m if b.get("source", "own") == "own" or b["source"] not in br.columns else b["source"]
+        s = br[src]
+        mo = int(b["min_obs"])
+        if b["mode"] == "gate":
+            if b["rule"] == "quantile":
+                ex = s.expanding(min_periods=mo)
+                lo, hi = ex.quantile(float(b["off_below"])), ex.quantile(max(float(b["on_above"]), float(b["off_below"])))
+            else:
+                lo = pd.Series(float(b["off_below"]), index=s.index)
+                hi = pd.Series(max(float(b["on_above"]), float(b["off_below"])), index=s.index)
+            ok = _hysteresis(s, lo, hi)
+            cols = fs.market.index[fs.market == m]
+            allow[cols] = np.repeat(ok.values[:, None], len(cols), axis=1)
+        else:
+            pr = s.expanding(min_periods=mo).rank(pct=True)
+            lo, hi = float(b["scale_lo"]), max(float(b["scale_hi"]), float(b["scale_lo"]) + 1e-6)
+            e = ((pr - lo) / (hi - lo)).clip(0, 1)
+            e = e.clip(lower=float(b.get("scale_floor", 0.0))).fillna(1.0)
+            expo[m] = e
+    return allow, expo, br
+
+
 def build_signals(fs: FeatureStore, spec) -> Signals:
     C = fs.C
     u = spec["universe"]
@@ -317,5 +404,14 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
         st |= C < fs.ma(int(ex["ma_atr_band"]["n"])) - ex["ma_atr_band"]["k"] * fs.atr(20)
     if ex["m1_score_below"]["on"]:
         st |= m1_score(fs) < ex["m1_score_below"]["th"]
+    regime = regime_mask(fs, spec)
+    expo = brv = None
+    if spec.get("breadth", {}).get("on"):
+        allow, expo, brv = breadth_signals(fs, spec, base)
+        regime = regime & allow
+        if spec["breadth"].get("exit_all") and spec["breadth"]["mode"] == "gate":
+            st |= ~allow                                   # 폭 악화 시 보유 종목도 다음 날 전량 매도
+        if spec["breadth"]["mode"] != "scale":
+            expo = None
     return Signals(entry=entry.fillna(False).astype(bool), rank=rank, state_exit=st.fillna(False),
-                   regime=regime_mask(fs, spec), base=base)
+                   regime=regime, base=base, exposure=expo, breadth=brv)
