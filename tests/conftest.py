@@ -1,6 +1,7 @@
 import os, sys
 import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("PPL_AUTO_MARCAP", "0")          # 테스트에서 네트워크 수집 생략
 sys.path.insert(0, ROOT)
 
 

@@ -70,6 +70,17 @@ def sidebar_dataset():
                     ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
             except Exception as e:
                 st.warning(f"데이터셋 갱신 실패({type(e).__name__}). 시가총액·시점별 시장 없이 계속합니다.")
+        if names == ["sample"] and os.environ.get("PPL_AUTO_MARCAP", "1") != "0" and not ss.get("_auto_retry_done"):
+            # 예전에 자동 수집이 실패해 합성 샘플만 남은 경우: 세션마다 한 번 실제 데이터 생성을 다시 시도
+            ss["_auto_retry_done"] = True
+            try:
+                from .marcap import ensure_web_dataset
+                with st.spinner("실제 시장 데이터(marcap)를 받는 중… (처음 한 번 1~2분)"):
+                    ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
+                names = list_datasets(ss["data_dir"])
+                ss["dataset"] = "krx_marcap"
+            except Exception as e:
+                st.warning(f"marcap 자동 수집 실패({type(e).__name__}). '데이터' 페이지에서 다시 시도하세요.")
         if not names:
             # 데이터가 없을 때(웹 첫 실행·잠자기 후 재시작): 공개 marcap으로 KOSPI 데이터셋을 자동 생성
             try:
@@ -89,13 +100,19 @@ def sidebar_dataset():
             st.warning("데이터셋이 없습니다. '데이터' 페이지에서 데이터셋 zip을 올리세요.")
             return None
         if ss["dataset"] not in names:
-            ss["dataset"] = names[0]
+            real = [n for n in names if n != "sample"]
+            ss["dataset"] = "krx_marcap" if "krx_marcap" in names else (real or names)[0]
         ss["dataset"] = st.selectbox("사용할 데이터셋", names, index=names.index(ss["dataset"]))
+        if ss["dataset"] == "sample":
+            st.error("⚠️ 합성 샘플 데이터입니다 (가상 종목 180개, 실제 시장 아님). 결과를 투자 판단에 쓰지 마세요. "
+                     "'데이터' 페이지에서 marcap 데이터셋을 만들고 위에서 krx_marcap을 고르세요.")
         st.caption(f"현재 전략: **{ss['spec']['name']}**")
         from .data import low_memory_mode
         if low_memory_mode():
             st.caption("저메모리 모드(float32): 메모리 한도가 작은 서버라 지표를 절반 크기로 저장합니다. "
                        "PC 결과와 연 수익률이 ±0.2%p 정도 다를 수 있습니다.")
+    if ss["dataset"] == "sample":
+        st.warning("⚠️ 지금 데이터셋은 **합성 샘플**(실제 시장이 아닌 가상 데이터)입니다. 왼쪽 '사용할 데이터셋'에서 krx_marcap을 고르세요.")
     return get_store(ss["data_dir"], ss["dataset"])
 
 
