@@ -32,6 +32,14 @@ def set_spec(spec):
     st.session_state["spec_ver"] += 1
 
 
+def _free_memory():
+    """데이터셋을 새로 만들기 전에 캐시된 데이터·지표를 비운다 (웹 메모리 한도 초과로 앱이 멈추는 것 방지)."""
+    import gc
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    gc.collect()
+
+
 CACHE_SCHEMA = 2          # Dataset·FeatureStore 구조가 바뀌면 올린다 (서버에 남은 예전 캐시 무효화)
 
 
@@ -66,6 +74,7 @@ def sidebar_dataset():
             # 예전 형식 웹 데이터셋 → 새 형식으로 다시 만든다 (marcap.FORMAT_VERSION)
             try:
                 from .marcap import ensure_web_dataset
+                _free_memory()
                 with st.spinner("데이터 형식이 바뀌어 marcap 데이터셋을 다시 만드는 중… (한 번만, 1~2분)"):
                     ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
             except Exception as e:
@@ -75,6 +84,7 @@ def sidebar_dataset():
             ss["_auto_retry_done"] = True
             try:
                 from .marcap import ensure_web_dataset
+                _free_memory()
                 with st.spinner("실제 시장 데이터(marcap)를 받는 중… (처음 한 번 1~2분)"):
                     ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
                 names = list_datasets(ss["data_dir"])
@@ -87,6 +97,7 @@ def sidebar_dataset():
                 if os.environ.get("PPL_AUTO_MARCAP", "1") == "0":
                     raise RuntimeError("자동 수집 꺼짐(PPL_AUTO_MARCAP=0)")
                 from .marcap import ensure_web_dataset
+                _free_memory()
                 with st.spinner("공개 marcap 데이터로 KOSPI+KOSDAQ 데이터셋을 만드는 중… (처음 한 번 1~2분)"):
                     ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
             except Exception as e:                       # 네트워크 불가 등 → 합성 샘플
