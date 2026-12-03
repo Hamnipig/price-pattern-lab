@@ -5,6 +5,12 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        lowmem: ["0", "1"]          # PC 모드 / 웹(저메모리) 모드
+    env:
+      PPL_LOWMEM: ${{ matrix.lowmem }}
+      PPL_AUTO_MARCAP: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -35,7 +35,8 @@ def test_no_lookahead(sample_dir):
     rng = np.random.default_rng(1)
     fut = ds2.C.index > cut
     for k in ("C", "H", "L", "TV"):
-        df = getattr(ds2, k)
+        df = getattr(ds2, k).astype("float64")          # 저메모리 모드의 float32 열에도 안전하게
+        setattr(ds2, k, df)
         df.loc[fut] = df.loc[fut] * rng.uniform(0.5, 1.5, size=df.loc[fut].shape)
     b = build_signals(FeatureStore(ds2), sp)
     past = a.entry.index <= cut

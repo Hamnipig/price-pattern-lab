@@ -25,7 +25,8 @@ def test_breadth_range_and_no_lookahead(sample_dir):
     ds2 = copy.deepcopy(ds)
     fut = ds2.C.index > cut
     for k in ("C", "H", "L", "TV"):
-        df = getattr(ds2, k)
+        df = getattr(ds2, k).astype("float64")          # 저메모리 모드의 float32 열에도 안전하게
+        setattr(ds2, k, df)
         df.loc[fut] = df.loc[fut] * np.random.default_rng(3).uniform(0.5, 1.5, size=df.loc[fut].shape)
     b = build_signals(FeatureStore(ds2), _spec(kind="trend", mode="gate", rule="quantile", off_below=0.3, on_above=0.5))
     past = a.regime.index <= cut
