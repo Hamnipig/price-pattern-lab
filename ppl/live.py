@@ -1,0 +1,179 @@
+"""실전 신호: 전략을 데이터 마지막 날까지 돌려 '다음 거래일에 할 주문'과 현재 모델 보유 현황을 정리한다.
+
+- 모델 포트폴리오: 전략 시작일부터 규칙대로 운용했다고 가정한 보유 종목 (백테스트 엔진과 같은 로직, live=True)
+- 내 보유 종목 점검: 실제 계좌 보유 종목(진입일·진입가)을 넣으면 같은 청산 규칙으로 오늘 매도 여부를 판정
+신호는 마지막 날 종가로 판정하고, 주문은 다음 거래일 체결(시가 또는 HLC3)을 전제로 한다.
+"""
+from __future__ import annotations
+import copy
+import numpy as np
+import pandas as pd
+from .features import FeatureStore
+from .strategy import build_signals, state_exit_parts
+from .engine import backtest
+from .krx import normalize_code
+
+REASON = {"trail": "추적 손절 (종가 < 손절선)", "stop": "고정 손절", "target": "목표 수익 도달", "time": "보유 기간 상한",
+          "delist": "상장폐지·자료 종료"}
+
+
+def _names(fs):
+    return fs.ds.meta["name"] if "name" in fs.ds.meta else pd.Series(dtype=str)
+
+
+def _rule_reasons(fs, spec, sig, d, ticker):
+    out = [lab for lab, part in state_exit_parts(fs, spec) if bool(part[ticker].iloc[d])]
+    if spec.get("breadth", {}).get("on") and spec["breadth"].get("exit_all") and not bool(sig.regime[ticker].iloc[d]):
+        out.append("시장 폭 악화 (전량 매도)")
+    return ", ".join(out) or "청산 규칙"
+
+
+def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None):
+    """반환: dict(summary, buys, sells, adds, holds, candidates). account(원)를 주면 주문 금액·대략 수량을 붙인다.
+    asof: 이 날짜 종가 기준으로 계산 (기본: 데이터 마지막 날). 과거 날짜로 넣으면 그날 냈을 주문을 재현한다."""
+    sp = copy.deepcopy(spec)
+    sp["period"]["end"] = str(pd.Timestamp(asof).date()) if asof is not None else None
+    sig = build_signals(fs, sp)
+    res, tr = backtest(fs, sig, sp, live=True)
+    L = res.attrs["live"]
+    dates = fs.C.index
+    d = int(dates.get_loc(L["asof"]))
+    names, mkt = _names(fs), fs.market
+    C = fs.C.iloc[d]
+    R = fs.R.iloc[d]
+    tvr = (fs.TV / fs.tvma(20).shift(1)).iloc[d]
+    cap = fs.ds.CAP.iloc[d] if getattr(fs.ds, "CAP", None) is not None else None
+    nav_won = account
+
+    def money(w, px):
+        if not nav_won or not np.isfinite(px) or px <= 0:
+            return np.nan, np.nan
+        amt = w * nav_won
+        return amt, np.floor(amt / px)
+
+    # 매도·보유
+    sells, holds, adds = [], [], []
+    for p in L["positions"]:
+        t = p["ticker"]
+        base = {"종목코드": t, "종목명": names.get(t, ""), "시장": mkt.get(t, ""), "진입일": p["entry_date"].date(),
+                "보유일": p["hold_days"], "평균단가": p["avg_px"], "종가": p["close"],
+                "수익률": p["close"] / p["avg_px"] - 1 if p["avg_px"] else np.nan, "비중": p["weight"]}
+        if p["sell"]:
+            why = _rule_reasons(fs, sp, sig, d, t) if p["sell"] == "rule" else REASON.get(p["sell"], p["sell"])
+            amt, q = money(p["weight"], p["close"])
+            sells.append({**base, "매도 사유": why, "매도 금액(원)": amt, "수량(대략)": q})
+        else:
+            stop = p["stop"]
+            holds.append({**base, "손절선": stop, "손절까지": (stop / p["close"] - 1) if stop and np.isfinite(stop) else np.nan,
+                          "추가매수 횟수": p["adds"]})
+            if p["add_w"]:
+                amt, q = money(p["add_w"], p["close"])
+                adds.append({**base, "추가 비중": p["add_w"], "매수 금액(원)": amt, "수량(대략)": q})
+    # 매수
+    k_tr = sp["exits"]["trailing_atr"]["k"] if sp["exits"]["trailing_atr"]["on"] else None
+    atr = fs.atr(int(sp["exits"]["trailing_atr"]["atr_n"])).iloc[d] if k_tr else None
+    gross_after = L["gross"] - sum(p["weight"] for p in L["positions"] if p["sell"]) + sum(a["추가 비중"] for a in adds)
+    buys = []
+    for j, b in enumerate(L["buys"], 1):
+        t, w = b["ticker"], b["weight"]
+        room = max(0.0, L["gross_cap"] - gross_after)
+        fill = min(w, room)
+        gross_after += fill
+        amt, q = money(fill, C[t])
+        buys.append({"순위": j, "종목코드": t, "종목명": names.get(t, ""), "시장": mkt.get(t, ""), "목표 비중": w,
+                     "한도 내 비중": fill, "종가": C[t], "당일 등락률": R[t], "거래대금(억)": fs.TV.iloc[d][t],
+                     "거래대금/20일평균": tvr[t], "시가총액(억)": cap[t] if cap is not None else np.nan,
+                     "참고 손절선": C[t] - k_tr * atr[t] if k_tr else np.nan, "순위 점수": b["score"],
+                     "매수 금액(원)": amt, "수량(대략)": q})
+    # 후보 전체 (슬롯·한도로 못 산 것 포함)
+    ent = (sig.entry & sig.regime).iloc[d]
+    cand = ent[ent].index
+    picked = {b["ticker"] for b in L["buys"]}
+    held = {p["ticker"] for p in L["positions"]}
+    cands = pd.DataFrame({"종목코드": cand, "종목명": [names.get(t, "") for t in cand], "시장": [mkt.get(t, "") for t in cand],
+                          "순위 점수": sig.rank.iloc[d][cand].values, "종가": C[cand].values, "당일 등락률": R[cand].values,
+                          "거래대금/20일평균": tvr[cand].values,
+                          "상태": ["매수" if t in picked else ("보유 중" if t in held else "슬롯·한도 초과") for t in cand]})
+    cands = cands.sort_values("순위 점수", ascending=False).reset_index(drop=True)
+    # 국면
+    reg = {}
+    for m in sorted(mkt.unique()):
+        cols = mkt.index[mkt == m]
+        reg[m] = bool(sig.regime[cols].iloc[d].any()) if len(cols) else None
+    nxt = dates[d] + pd.offsets.BDay(1)
+    summary = dict(asof=dates[d].date(), next_day=nxt.date(), exec_price="시가" if res.attrs["exec_price"] == "O" else "HLC3(일중 평균 근사)",
+                   n_hold=len(L["positions"]), n_sell=len(sells), n_buy=len(buys), n_add=len(adds), n_cand=len(cands),
+                   gross=L["gross"], gross_cap=L["gross_cap"], gross_after=gross_after, regime=reg,
+                   nav=float(res.nav.iloc[-1]), cagr_since_start=None, start=sp["period"]["start"])
+    return dict(summary=summary, buys=pd.DataFrame(buys), sells=pd.DataFrame(sells), adds=pd.DataFrame(adds),
+                holds=pd.DataFrame(holds), candidates=cands, res=res, trades=tr)
+
+
+def _resolve(fs, key):
+    key = str(key).strip()
+    if not key:
+        return None
+    names = _names(fs)
+    code = normalize_code(key) if any(ch.isdigit() for ch in key) else None
+    if code and code in fs.C.columns:
+        return code
+    hit = names[names == key]
+    return hit.index[0] if len(hit) else None
+
+
+def check_holdings(fs: FeatureStore, spec, holdings: pd.DataFrame) -> pd.DataFrame:
+    """실제 보유 종목 점검. holdings 열: 종목(코드 또는 이름), 진입일, 진입가(선택).
+    전략의 청산 규칙을 마지막 날 종가로 판정한다 (추적 손절은 진입일 이후 최고 종가 기준)."""
+    sp = copy.deepcopy(spec)
+    sig = build_signals(fs, sp)
+    parts = state_exit_parts(fs, sp)
+    ex = sp["exits"]
+    C = fs.C
+    d = len(C.index) - 1
+    while d > 0 and C.iloc[d].notna().sum() == 0:
+        d -= 1
+    names = _names(fs)
+    rows = []
+    for _, h in holdings.iterrows():
+        t = _resolve(fs, h.get("종목", ""))
+        if t is None:
+            rows.append({"입력": h.get("종목", ""), "판정": "종목을 찾지 못함"})
+            continue
+        s = C[t]
+        c_ = s.iloc[d]
+        e_date = pd.Timestamp(h.get("진입일")) if pd.notna(h.get("진입일")) and str(h.get("진입일")).strip() else None
+        e_ix = C.index.searchsorted(e_date) if e_date is not None else max(0, d - 1)
+        e_px = float(h.get("진입가")) if pd.notna(h.get("진입가")) and str(h.get("진입가")).strip() not in ("", "nan") else float(s.iloc[e_ix]) if np.isfinite(s.iloc[e_ix]) else np.nan
+        why, stop = [], np.nan
+        if not np.isfinite(c_):
+            rows.append({"입력": h.get("종목", ""), "종목코드": t, "종목명": names.get(t, ""), "판정": "마지막 날 시세 없음(거래정지 등)"})
+            continue
+        why += [lab for lab, part in parts if bool(part[t].iloc[d])]
+        if sp.get("breadth", {}).get("on") and sp["breadth"].get("exit_all") and not bool(sig.regime[t].iloc[d]):
+            why.append("시장 폭 악화 (전량 매도)")
+        if ex["trailing_atr"]["on"]:
+            k = ex["trailing_atr"]["k"]
+            atr = fs.atr(int(ex["trailing_atr"]["atr_n"]))[t]
+            seg = s.iloc[e_ix:d + 1]
+            pk = np.maximum.accumulate(np.r_[e_px if np.isfinite(e_px) else -np.inf, seg.fillna(-np.inf).values])[1:]
+            lv = pk - k * atr.iloc[e_ix:d + 1].values
+            stop = np.nanmax(lv) if ex["trailing_atr"].get("ratchet") else lv[-1]
+            if c_ < stop:
+                why.append("추적 손절 (종가 < 손절선)")
+        if ex["fixed_stop_atr"]["on"] and np.isfinite(e_px):
+            lvl = e_px - ex["fixed_stop_atr"]["k"] * fs.atr(20)[t].iloc[max(e_ix - 1, 0)]
+            stop = lvl if not np.isfinite(stop) else max(stop, lvl)
+            if c_ < lvl:
+                why.append("고정 손절 (ATR)")
+        if ex["fixed_stop_pct"]["on"] and np.isfinite(e_px) and c_ < e_px * (1 - ex["fixed_stop_pct"]["pct"]):
+            why.append("고정 손절 (%)")
+        if ex["take_profit_pct"]["on"] and np.isfinite(e_px) and c_ > e_px * (1 + ex["take_profit_pct"]["pct"]):
+            why.append("목표 수익 도달")
+        if ex["time_stop"]["on"] and d - e_ix + 1 >= ex["time_stop"]["days"]:
+            why.append("보유 기간 상한")
+        rows.append({"입력": h.get("종목", ""), "종목코드": t, "종목명": names.get(t, ""), "시장": fs.market.get(t, ""),
+                     "진입일": C.index[min(e_ix, d)].date(), "진입가": e_px, "종가": c_,
+                     "수익률": c_ / e_px - 1 if np.isfinite(e_px) and e_px else np.nan,
+                     "손절선": stop, "손절까지": stop / c_ - 1 if np.isfinite(stop) else np.nan,
+                     "판정": "매도" if why else "보유", "사유": ", ".join(why)})
+    return pd.DataFrame(rows)

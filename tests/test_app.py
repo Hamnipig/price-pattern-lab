@@ -48,3 +48,15 @@ def test_robustness_page_buttons(sample_dir, monkeypatch):
         assert not at.exception, (lab, at.exception)
     for k in ("fair", "stress", "combo"):
         assert k in at.session_state
+
+
+def test_live_page(sample_dir, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "6_실전_신호.py"), default_timeout=600)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    [b for b in at.button if "오늘 신호 계산" in b.label][0].click().run()
+    assert not at.exception, at.exception
+    assert "live" in at.session_state
+    [b for b in at.button if "보유 종목 판정" in b.label][0].click().run()
+    assert not at.exception, at.exception

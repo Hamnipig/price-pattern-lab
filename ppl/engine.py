@@ -15,7 +15,8 @@ from .features import FeatureStore
 from .strategy import Signals
 
 
-def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
+def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
+    """live=True: 마지막 날까지 신호 판정을 마치고, 다음 거래일 주문(매수·매도·추가매수)과 보유 현황을 res.attrs['live']에 담는다."""
     C = fs.C
     dates = C.index
     per = spec["period"]
@@ -155,7 +156,7 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
         navs.append(nav); gross_h.append(mv / nav if nav > 0 else 0); npos_h.append(int(held.sum()))
         cost_h.append(cost_paid - c_day)
         nav_prev = nav
-        if d == t1 - 1:
+        if d == t1 - 1 and not live:
             break
         # (5) 청산 판정
         for i in np.nonzero(held)[0]:
@@ -240,4 +241,21 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None):
     # 현재 보유
     open_pos = [(tick[i], dates[ent_t[i]], epx[i], Cff[t0 + len(navs) - 1, i]) for i in np.nonzero(sh > 0)[0]]
     res.attrs["open_positions"] = open_pos
+    if live and navs:
+        d = t0 + len(navs) - 1
+        k_tr = ex["trailing_atr"]["k"] if tr_on else None
+        pos = []
+        for i in np.nonzero(sh > 0)[0]:
+            c_ = Cff[d, i]
+            lvl = None
+            if tr_on:
+                lvl = stop[i] if ratchet else peak[i] - k_tr * ATRt[d, i]
+            pos.append(dict(ticker=tick[i], entry_date=dates[ent_t[i]], entry_px=epx[i], avg_px=basis[i] / sh[i],
+                            close=c_, weight=sh[i] * c_ / nav_prev, peak=peak[i], stop=lvl, hold_days=d - ent_t[i],
+                            adds=int(adds[i]), sell=pend_sell.get(i), add_w=pend_add.get(i)))
+        buys = [dict(ticker=tick[i], weight=w, score=r) for i, (w, r) in sorted(pend_buy.items(), key=lambda kv: -kv[1][1])]
+        cap = pf["max_gross"] * (float(EXPO.iloc[d]) if EXPO is not None else 1.0)
+        res.attrs["live"] = dict(asof=dates[d], nav=nav_prev, gross=gross_h[-1], gross_cap=cap,
+                                 regime_on=bool(sig.regime.iloc[d].any()) if hasattr(sig.regime, "iloc") else True,
+                                 positions=pos, buys=buys, cash=cash)
     return res, tr

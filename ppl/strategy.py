@@ -255,6 +255,25 @@ def _gate(fs: FeatureStore, k, p, base):
     raise KeyError(k)
 
 
+def state_exit_parts(fs: FeatureStore, spec):
+    """켜진 상태형 청산 규칙을 (이름, 조건 DataFrame) 목록으로. 실전 신호표에서 매도 사유 설명에 쓴다."""
+    C, ex, out = fs.C, spec["exits"], []
+    if ex["ma_break"]["on"]:
+        out.append((f"MA{int(ex['ma_break']['n'])} 이탈", C < fs.ma(int(ex["ma_break"]["n"]))))
+    if ex["ma_revert"]["on"]:
+        out.append((f"MA{int(ex['ma_revert']['n'])} 회귀 도달", C > fs.ma(int(ex["ma_revert"]["n"]))))
+    if ex["rsi_above"]["on"]:
+        out.append((f"RSI{int(ex['rsi_above']['n'])} > {ex['rsi_above']['th']}", fs.rsi(int(ex["rsi_above"]["n"])) > ex["rsi_above"]["th"]))
+    if ex["ma_atr_band"]["on"]:
+        out.append(("MA−k·ATR 이탈", C < fs.ma(int(ex["ma_atr_band"]["n"])) - ex["ma_atr_band"]["k"] * fs.atr(20)))
+    if ex["m1_score_below"]["on"]:
+        out.append(("모델1 점수 하락", m1_score(fs) < ex["m1_score_below"]["th"]))
+    if ex.get("trend_break", {}).get("on"):
+        t = ex["trend_break"]
+        out.append((f"추세 이탈(MA{int(t['fast'])}/{int(t['slow'])})", ~abs_trend(fs, int(t["fast"]), int(t["slow"]))))
+    return out
+
+
 def abs_trend(fs: FeatureStore, fast=20, slow=40):
     mf, ms = fs.ma(fast), fs.ma(slow)
     return (mf > ms) & (mf > mf.shift(1)) & (ms > ms.shift(1))
@@ -444,19 +463,8 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
     rank += 1e-6 * fs.pct_rank(fs.tvma(20), base).fillna(0)          # 동점 처리
     # 상태형 청산
     st = pd.DataFrame(False, index=C.index, columns=C.columns)
-    ex = spec["exits"]
-    if ex["ma_break"]["on"]:
-        st |= C < fs.ma(int(ex["ma_break"]["n"]))
-    if ex["ma_revert"]["on"]:
-        st |= C > fs.ma(int(ex["ma_revert"]["n"]))
-    if ex["rsi_above"]["on"]:
-        st |= fs.rsi(int(ex["rsi_above"]["n"])) > ex["rsi_above"]["th"]
-    if ex["ma_atr_band"]["on"]:
-        st |= C < fs.ma(int(ex["ma_atr_band"]["n"])) - ex["ma_atr_band"]["k"] * fs.atr(20)
-    if ex["m1_score_below"]["on"]:
-        st |= m1_score(fs) < ex["m1_score_below"]["th"]
-    if ex.get("trend_break", {}).get("on"):
-        st |= ~abs_trend(fs, int(ex["trend_break"]["fast"]), int(ex["trend_break"]["slow"]))
+    for _, part in state_exit_parts(fs, spec):
+        st |= part
     regime = regime_mask(fs, spec)
     expo = brv = None
     if spec.get("breadth", {}).get("on"):
