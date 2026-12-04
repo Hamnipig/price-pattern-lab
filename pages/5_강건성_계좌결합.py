@@ -20,7 +20,7 @@ st.caption("강의 6·7강의 검증 순서: ① 노출을 맞춰 공정하게 �
 
 spec = ss["spec"]
 bench = fs.ds.bench
-tab1, tab2, tab3 = st.tabs(["① 노출 맞추기 (공정 비교)", "② 강건성 스트레스", "③ 독립 계좌 결합"])
+tab1, tab2, tab3, tab4 = st.tabs(["① 노출 맞추기 (공정 비교)", "② 강건성 스트레스", "③ 독립 계좌 결합", "④ 핵심 조건 민감도"])
 
 # ------------------------------------------------------------------ ① 노출 맞추기
 with tab1:
@@ -134,3 +134,42 @@ with tab3:
         c[1].plotly_chart(px.imshow(corr, text_auto=".2f", color_continuous_scale="Blues", zmin=0, zmax=1,
                                     title="일간 수익률 상관").update_layout(height=420), width="stretch")
         st.caption("결합 노출 = 각 계좌 노출 × 그 계좌의 전일 비중 합. 재배분 거래비용은 반영하지 않았습니다 (연 1회 기준 영향 작음).")
+
+
+# ------------------------------------------------------------------ ④ 핵심 조건 민감도
+with tab4:
+    from ppl.insights import run_sensitivity, strategy_kind, KEY, SOURCES
+    kind = strategy_kind(spec)
+    st.markdown(f"현재 전략 **{spec['name']}** ({'추세추종' if kind == 'trend' else '역추세'}형)에서 **핵심 조건을 하나씩만 바꿨을 때** "
+                "CAGR·MDD가 얼마나 움직이는지 봅니다. 크게 움직이는 조건일수록 판단에 신경 써야 할 스위치입니다. "
+                "세밀한 값 최적화가 아니라 '켜고 끄기·크게 바꾸기' 수준의 점검입니다.")
+    if st.button("▶ 민감도 점검 실행 (조건 수 × 백테스트 1회, 웹에서 1~3분)", type="primary"):
+        bar = st.progress(0.0, "기준 실행 중…")
+        df, base = run_sensitivity(fs, spec, bench, progress=lambda p, t: bar.progress(p, t))
+        bar.empty()
+        ss["sens"] = {"df": df, "base": base, "name": spec["name"], "kind": kind}
+    sv = ss.get("sens")
+    if sv:
+        b = sv["base"]
+        st.markdown(f"**기준: {sv['name']}** — CAGR {b['CAGR']:.1%} · MDD {b['MDD']:.1%} · Sharpe {b['Sharpe']:.2f} · 평균 노출 {b.get('평균 노출', np.nan):.0%}")
+        df = sv["df"].copy()
+        df["노출 환산 CAGR"] = df["CAGR"] / df["평균 노출"]
+        fmt = {c: "{:+.1%}" for c in ("ΔCAGR", "ΔMDD")}
+        fmt.update({c: "{:.1%}" for c in ("CAGR", "MDD", "평균 노출", "노출 환산 CAGR")})
+        fmt.update({"Sharpe": "{:.2f}", "ΔSharpe": "{:+.2f}"})
+        def tint(v):                                               # matplotlib 없이 색칠: 좋아짐 초록, 나빠짐 빨강
+            if v is None or not np.isfinite(v) or abs(v) < 0.005:
+                return ""
+            a = min(abs(v) / 0.15, 1) * 0.45
+            return f"background-color: rgba({'46,160,67' if v > 0 else '217,83,79'},{a:.2f})"
+        st.dataframe(df.style.format(fmt, na_rep="–").map(tint, subset=["ΔCAGR", "ΔMDD"]), width="stretch", hide_index=True)
+        long = df.melt(id_vars=["조건"], value_vars=["ΔCAGR", "ΔMDD"], var_name="지표", value_name="변화")
+        st.plotly_chart(px.bar(long, x="변화", y="조건", color="지표", orientation="h", barmode="group",
+                               color_discrete_map={"ΔCAGR": "#2f6fdf", "ΔMDD": "#d9534f"}).update_layout(
+            height=max(320, 28 * len(df)), xaxis_tickformat="+.0%", yaxis=dict(autorange="reversed"),
+            margin=dict(l=10, r=10, t=10, b=10)), width="stretch")
+        st.caption("ΔMDD가 양수면 낙폭이 줄었다는 뜻(좋아짐). 평균 노출이 크게 달라진 행은 CAGR 차이 대부분이 노출 차이일 수 있으니 "
+                   "'노출 환산 CAGR'이나 ① 노출 맞추기로 다시 비교하세요. 한 번에 하나씩만 바꾼 결과이며 조건끼리의 상호작용은 반영하지 않습니다.")
+    with st.expander("근거 자료"):
+        for t, u in SOURCES:
+            st.markdown(f"- [{t}]({u})")

@@ -119,3 +119,21 @@ def test_stress_and_contribution(store):
     assert "기준" in tb.index and len(tb) >= 4
     cb = contribution(t, store)
     assert len(cb) and cb["손익"].iloc[0] >= cb["손익"].iloc[-1]
+
+
+def test_key_conditions_and_sensitivity(store):
+    from ppl.insights import strategy_kind, key_paths, run_sensitivity, sensitivity_tests
+    from ppl.presets import preset_v3, preset_mean_reversion
+    assert strategy_kind(preset_v3()) == "trend" and strategy_kind(preset_mean_reversion()) == "mean_reversion"
+    assert "regime" in key_paths(preset_v3()) and "gates.uptrend_only_long" in key_paths(preset_mean_reversion())
+    for sp in (preset_v3(), preset_mean_reversion(), _qpi("Quality")):
+        tests = sensitivity_tests(sp)
+        assert len(tests) >= 6
+        for _, lab, fn in tests:                                  # 각 변경이 실제로 스펙을 바꾸는지
+            import copy, json
+            s2 = copy.deepcopy(sp); fn(s2)
+            assert json.dumps(s2, sort_keys=True, default=str) != json.dumps(sp, sort_keys=True, default=str), lab
+    sp = preset_mean_reversion()
+    sp["period"]["start"] = "2018-01-02"
+    df, base = run_sensitivity(store, sp)
+    assert len(df) >= 6 and {"ΔCAGR", "ΔMDD"} <= set(df.columns) and np.isfinite(base["CAGR"])

@@ -97,3 +97,23 @@ def test_saved_strategy_with_preset_name_loads_saved_version(sample_dir, monkeyp
     at.selectbox(key="pick_strategy").set_value("[저장] v3 추세추종 (최종안)").run()
     [b for b in at.button if b.label == "불러오기"][0].click().run()
     assert not at.exception and at.session_state["spec"]["portfolio"]["max_pos"] == 7
+
+
+def test_sensitivity_tab(sample_dir, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "5_강건성_계좌결합.py"), default_timeout=900)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    [b for b in at.button if "민감도 점검" in b.label][0].click().run()
+    assert not at.exception, at.exception
+    assert "sens" in at.session_state
+
+
+def test_editor_highlights(sample_dir, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "2_전략_백테스트.py"), default_timeout=600)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    labels = [e.label for e in at.expander]
+    assert any(l.startswith("★ 핵심 조건") for l in labels) and any("① 유니버스" in l and "★★" in l for l in labels)
+    assert any("★★ 핵심" in c.label for c in at.checkbox)

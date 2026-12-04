@@ -159,13 +159,32 @@ def strategy_editor(spec: dict, markets: list[str]):
     v = st.session_state["spec_ver"]
     k = lambda s: f"e{v}.{s}"
     spec["name"] = st.text_input("전략 이름", spec["name"], key=k("name"))
+    from .insights import KEY, strategy_kind, key_paths
+    kind = strategy_kind(spec)
+    kp = key_paths(spec)
 
-    with st.expander("① 유니버스 · 시장 국면", expanded=False):
+    def star(*paths, prefix=None):
+        lv = max([kp[p][0] for p in kp if p in paths or (prefix and p.startswith(prefix))] or [0])
+        return {3: "  ★★", 2: "  ★"}.get(lv, "")
+
+    def badge(path):
+        if path not in kp:
+            return ""
+        return ":orange-background[★★ 핵심] " if kp[path][0] == 3 else ":blue-background[★ 중요] "
+
+    with st.expander(f"★ 핵심 조건 — {'추세추종' if kind == 'trend' else '역추세'} 전략에서 CAGR·MDD를 크게 바꾸는 것", expanded=False):
+        st.caption("학술 연구 · 강의 자료 · 이 대시보드의 실데이터 점검을 종합해 골랐습니다. 편집기에서 ★★(핵심)·★(중요)로 표시됩니다. "
+                   "현재 전략에서 실제 영향은 '강건성 · 계좌 결합 → ④ 핵심 조건 민감도'로 확인하세요.")
+        for it in sorted(KEY[kind], key=lambda x: -x["level"]):
+            st.markdown(f"{'★★' if it['level'] == 3 else '★'} **{it['area']}** — {it['what']}  \n"
+                        f"<small>영향: {it['effect']} · {it['why']}<br>근거: {it['src']}</small>", unsafe_allow_html=True)
+
+    with st.expander("① 유니버스 · 시장 국면" + star("regime", "universe"), expanded=False):
         c1, c2, c3, c4 = st.columns(4)
         spec["universe"]["tv_min_eok"] = c1.number_input("20일 평균 거래대금 하한(억원)", 0.0, 10000.0,
                                                         float(spec["universe"]["tv_min_eok"]), 10.0, key=k("tv"))
         spec["universe"]["common_only"] = c2.checkbox("보통주만 (코드 끝자리 0)", spec["universe"]["common_only"], key=k("common"))
-        spec["universe"]["markets"] = st.multiselect("대상 시장", markets, default=[m for m in (spec["universe"].get("markets") or markets) if m in markets],
+        spec["universe"]["markets"] = st.multiselect(badge("universe") + "대상 시장", markets, default=[m for m in (spec["universe"].get("markets") or markets) if m in markets],
                                                      key=k("mkts")) or None
         spec["universe"]["exclude_admin"] = c2.checkbox("관리종목·투자주의환기 제외", spec["universe"].get("exclude_admin", True),
                                                         key=k("admin"), help="데이터셋에 admin.parquet가 있을 때만 적용")
@@ -178,7 +197,7 @@ def strategy_editor(spec: dict, markets: list[str]):
         ex_txt = c7.text_input("제외 종목코드 (쉼표 구분)", ", ".join(u.get("exclude") or []), key=k("excl"),
                                help="강건성 점검용: 특정 종목을 유니버스에서 뺀다 (예: A006740)")
         u["exclude"] = [x.strip() for x in ex_txt.split(",") if x.strip()]
-        spec["regime"]["on"] = c3.checkbox("국면 필터 사용", spec["regime"]["on"], key=k("reg_on"),
+        spec["regime"]["on"] = c3.checkbox(badge("regime") + "국면 필터 사용", spec["regime"]["on"], key=k("reg_on"),
                                            help="지수 종가 > N일 이동평균일 때만 신규 매수")
         spec["regime"]["ma"] = int(c4.number_input("국면 이동평균(일)", 20, 400, int(spec["regime"]["ma"]), 10, key=k("reg_ma")))
         src = ["own", "KOSPI"]
@@ -186,11 +205,11 @@ def strategy_editor(spec: dict, markets: list[str]):
                                             format_func=lambda x: "시장별 자기 지수 (KOSPI200 / KOSDAQ150)" if x == "own" else "모든 종목에 KOSPI 지수",
                                             horizontal=True, key=k("reg_src"))
 
-    with st.expander("①-2 시장 폭 (Breadth) — 국면 필터 / 노출 조절", expanded=False):
+    with st.expander("①-2 시장 폭 (Breadth) — 국면 필터 / 노출 조절" + star("breadth"), expanded=False):
         b = spec.setdefault("breadth", dict(DEFAULT_BREADTH))
         for kk, vv in DEFAULT_BREADTH.items():
             b.setdefault(kk, vv)
-        b["on"] = st.checkbox("시장 폭 사용", b["on"], key=k("b_on"),
+        b["on"] = st.checkbox(badge("breadth") + "시장 폭 사용", b["on"], key=k("b_on"),
                               help="종목을 한 표씩 세는 bottom-up 지표. 강의 4강·시장폭 리서치의 정의를 따릅니다.")
         if b["on"]:
             kinds = list(BREADTH_KINDS)
@@ -232,7 +251,7 @@ def strategy_editor(spec: dict, markets: list[str]):
                 st.caption("노출 조절은 신규 매수 한도에만 적용됩니다 (보유 종목을 강제로 줄이지 않음).")
             b["min_obs"] = int(c[3].number_input("분위수 계산 최소 관측일", 60, 1000, int(b["min_obs"]), 21, key=k("b_mo")))
 
-    with st.expander("② 필수 관문 (Gate) — 모두 만족해야 후보", expanded=True):
+    with st.expander("② 필수 관문 (Gate) — 모두 만족해야 후보" + star(prefix="gates."), expanded=True):
         scopes = ["ALL"] + [m for m in MARKETS if m in markets]
         tabs = st.tabs(["공통" if s == "ALL" else f"{s} 전용" for s in scopes])
         for tab, scope in zip(tabs, scopes):
@@ -240,14 +259,15 @@ def strategy_editor(spec: dict, markets: list[str]):
                 spec["gates"].setdefault(scope, {})
                 for gk, meta in GATES.items():
                     blk = spec["gates"][scope].get(gk) or {"on": False, **{p: m[0] for p, m in meta["params"].items()}}
-                    on = st.checkbox(f"**{meta['label']}** — {meta['desc']}", blk.get("on", False), key=k(f"g.{scope}.{gk}"))
+                    on = st.checkbox(f"{badge('gates.' + gk)}**{meta['label']}** — {meta['desc']}", blk.get("on", False),
+                                     key=k(f"g.{scope}.{gk}"), help=kp.get("gates." + gk, (0, None))[1])
                     blk["on"] = on
                     if on:
                         _block_params(meta["params"], blk, k(f"g.{scope}.{gk}"))
                     if on or gk in spec["gates"][scope]:
                         spec["gates"][scope][gk] = blk
 
-    with st.expander("③ 진입 트리거 (시장별)", expanded=True):
+    with st.expander("③ 진입 트리거 (시장별)" + star("trigger"), expanded=True):
         cols = st.columns(len([m for m in MARKETS if m in markets]) or 1)
         for col, m in zip(cols, [m for m in MARKETS if m in markets]):
             with col:
@@ -274,14 +294,17 @@ def strategy_editor(spec: dict, markets: list[str]):
                                                                      key=k(f"rp.{fk}")))
         spec["rank"]["weights"] = {a: b for a, b in w.items() if b}
 
-    with st.expander("⑤ 청산 (하나라도 해당하면 다음 날 매도)", expanded=True):
+    with st.expander("⑤ 청산 (하나라도 해당하면 다음 날 매도)" + star(prefix="exits"), expanded=True):
         for ek, meta in EXITS.items():
             blk = spec["exits"][ek]
-            blk["on"] = st.checkbox(f"**{meta['label']}** — {meta['desc']}", blk["on"], key=k(f"x.{ek}"))
+            xb = badge("exits." + ek) or (badge("exits.trailing_atr") if ek in ("ma_break", "trend_break") and kind == "trend" else "") \
+                or (badge("exits.ma_revert") if ek == "time_stop" and kind == "mean_reversion" else "")
+            blk["on"] = st.checkbox(f"{xb}**{meta['label']}** — {meta['desc']}", blk["on"], key=k(f"x.{ek}"),
+                                    help=kp.get("exits." + ek, (0, None))[1])
             if blk["on"]:
                 _block_params(meta["params"], blk, k(f"x.{ek}"))
 
-    with st.expander("⑥ 비중 · 포트폴리오 한도", expanded=False):
+    with st.expander("⑥ 비중 · 포트폴리오 한도" + star("sizing"), expanded=False):
         s, p = spec["sizing"], spec["portfolio"]
         methods = ["risk", "atr_inverse", "equal", "nav_pct"]
         lab = {"risk": "위험예산 (손절폭 기준)", "atr_inverse": "ATR 역가중 (모델2 공식)", "equal": "동일 비중",
@@ -322,7 +345,7 @@ def strategy_editor(spec: dict, markets: list[str]):
             py["max_adds"] = int(c[4].number_input("최대 추가 횟수", 1, 5, int(py.get("max_adds", 1)), 1, key=k("py_n")))
             st.caption("강의 설정: 10거래일 · 직전 10일 고가 · 50% · 1회, 평균 노출 유지를 위해 진입 비중 배수 0.87")
 
-    with st.expander("⑦ 체결 · 비용 · 기간", expanded=False):
+    with st.expander("⑦ 체결 · 비용 · 기간" + star("costs"), expanded=False):
         x, co, per = spec["execution"], spec["costs"], spec["period"]
         c = st.columns(3)
         x["price"] = c[0].radio("체결가 (t+1)", ["O", "HLC3"], index=["O", "HLC3"].index(x["price"]),
