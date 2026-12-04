@@ -15,8 +15,55 @@ from .features import FeatureStore
 from .strategy import Signals
 
 
+class _Box:
+    """res.attrs에 큰 표를 넣되, pandas가 attrs를 비교할 때 표 내용을 비교하지 않도록 감싼다."""
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __eq__(self, other):
+        return self is other
+
+    __hash__ = object.__hash__
+
+
 def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
     """live=True: 마지막 날까지 신호 판정을 마치고, 다음 거래일 주문(매수·매도·추가매수)과 보유 현황을 res.attrs['live']에 담는다."""
+    g = _backtest_iter(fs, sig, spec, progress, live, None)
+    try:
+        while True:
+            next(g)
+    except StopIteration as e:
+        return e.value
+
+
+def backtest_joint(fs: FeatureStore, sigs: dict, specs: dict, no_dup=True, progress=None):
+    """여러 독립 계좌를 같은 날짜로 나란히 돌린다. no_dup=True면 다른 계좌가 보유 중인 종목은 신규 매수하지 않는다
+    (같은 날은 dict 순서가 앞선 계좌가 먼저 체결). 반환 {계좌: (res, tr)}."""
+    shared = {}
+    gens = {k: _backtest_iter(fs, sigs[k], specs[k], None, False, {"name": k, "held": shared, "block": no_dup})
+            for k in specs}
+    out, alive = {}, dict(gens)
+    for g in alive.values():                    # 첫 거래일 직전까지 준비
+        try:
+            next(g)
+        except StopIteration as e:
+            raise RuntimeError("계좌 기간이 비어 있습니다") from e
+    step = 0
+    while alive:
+        for k in list(alive):
+            try:
+                next(alive[k])
+            except StopIteration as e:
+                out[k] = e.value; alive.pop(k)
+        step += 1
+        if progress is not None and step % 250 == 0:
+            progress(min(0.99, step / 3000))
+    return {k: out[k] for k in specs}
+
+
+def _backtest_iter(fs: FeatureStore, sig: Signals, spec, progress=None, live=False, ctx=None):
     C = fs.C
     dates = C.index
     per = spec["period"]
@@ -62,11 +109,17 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
     sh = np.zeros(N); epx = np.zeros(N); eatr = np.zeros(N); peak = np.zeros(N); ent_t = np.full(N, -1)
     stop = np.full(N, -np.inf)
     w_in = np.zeros(N); adds = np.zeros(N, dtype=int); basis = np.zeros(N)
+    rpnl = np.zeros(N); binv = np.zeros(N)            # 부분 매도 실현손익, 누적 투입금
+    pos_cap = pf.get("pos_cap") or None
+    br_trim = bool((spec.get("breadth") or {}).get("on") and (spec.get("breadth") or {}).get("trim"))
+    if ctx is not None:
+        ctx["held"][ctx["name"]] = set()
     pend_add = {}
     borrow_paid = 0.0
     cash = 1.0
     navs, gross_h, npos_h, cost_h = [], [], [], []
     trades = []
+    pos_log = []
     pend_buy, pend_sell = {}, {}
     cost_paid = turnover = 0.0
     nav_prev = 1.0
@@ -76,10 +129,21 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
         val = sh[i] * px
         c = val * sell_c[i]
         cash += val - c; cost_paid += c; turnover += val
-        trades.append((tick[i], ent_t[i], d, epx[i], px, why, basis[i] / sh[i], val - c - basis[i], int(adds[i]), basis[i]))
-        sh[i] = 0; basis[i] = 0.0; adds[i] = 0
+        trades.append((tick[i], ent_t[i], d, epx[i], px, why, basis[i] / sh[i], val - c - basis[i] + rpnl[i], int(adds[i]), binv[i]))
+        sh[i] = 0; basis[i] = 0.0; adds[i] = 0; rpnl[i] = 0.0; binv[i] = 0.0
+
+    def _trim(i, frac, px):
+        """보유 수량의 frac만큼 일부 매도 (평균단가 유지, 실현손익은 청산 때 합산)."""
+        nonlocal cash, cost_paid, turnover
+        val = sh[i] * frac * px
+        c = val * sell_c[i]
+        cash += val - c; cost_paid += c; turnover += val
+        rpnl[i] += val - c - basis[i] * frac
+        basis[i] *= (1 - frac); sh[i] *= (1 - frac)
 
     for d in range(t0, t1):
+        if ctx is not None:
+            yield d
         if progress is not None and (d - t0) % 250 == 0:
             progress((d - t0) / max(1, t1 - t0))
         c_day = cost_paid
@@ -100,7 +164,29 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
             if Hv[d, i] == Lv[d, i] and Cv[d, i] / Cff[d - 1, i] - 1 <= -xc["limit"]:
                 continue
             _sell(i, px, d, why); pend_sell.pop(i)
+        # (2-1) 비중 축소: 종목 비중 상한 / 시장 폭 악화 시 보유분을 한도까지 (t−1 종가 판정 → t 체결)
+        if (pos_cap or (br_trim and EXPO is not None)) and (sh > 0).any():
+            hold_i = [i for i in np.nonzero(sh > 0)[0] if i not in pend_sell and TRD[d, i] and np.isfinite(Pex[d, i])]
+            mv_prev = sh * np.nan_to_num(Cff[d - 1])
+            if pos_cap:
+                for i in hold_i:
+                    w_i = mv_prev[i] / nav_prev
+                    if w_i > pos_cap + 1e-9:
+                        _trim(i, 1 - pos_cap / w_i, Pex[d, i])
+                mv_prev = sh * np.nan_to_num(Cff[d - 1])
+            if br_trim and EXPO is not None:
+                cap_b = pf["max_gross"] * max(float(EXPO[m].iloc[d - 1]) for m in mcap if m in EXPO)
+                g_now = mv_prev.sum() / nav_prev
+                if g_now > cap_b + 1e-9 and hold_i:
+                    frac = 1 - cap_b / g_now
+                    for i in hold_i:
+                        _trim(i, frac, Pex[d, i])
         # (3) 매수 체결
+        blocked = set()
+        if ctx is not None and ctx.get("block"):
+            for k_, v_ in ctx["held"].items():
+                if k_ != ctx["name"]:
+                    blocked |= v_
         if pend_buy or pend_add:
             mv_prev = sh * np.nan_to_num(Cff[d - 1])
             gross_now = mv_prev.sum() / nav_prev
@@ -113,7 +199,7 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
                 cap_m, gross_cap = mcap, pf["max_gross"]
             for i, (w, _) in sorted(pend_buy.items(), key=lambda kv: -kv[1][1]):
                 px = Pex[d, i]
-                if sh[i] > 0 or not TRD[d, i] or not np.isfinite(px):
+                if sh[i] > 0 or not TRD[d, i] or not np.isfinite(px) or i in blocked:
                     continue
                 pc = Cv[d - 1, i]
                 if xc.get("gap_max") is not None and px / pc - 1 > xc["gap_max"]:
@@ -131,7 +217,7 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
                 sh[i] = val / px; epx[i] = px; eatr[i] = ATR20[d - 1, i]
                 peak[i] = max(px, Cv[d, i]) if np.isfinite(Cv[d, i]) else px; ent_t[i] = d
                 stop[i] = -np.inf
-                w_in[i] = w; basis[i] = val + c; adds[i] = 0
+                w_in[i] = w; basis[i] = val + c; adds[i] = 0; binv[i] = val + c; rpnl[i] = 0.0
                 gross_now += w; mkt_w[mk[i]] += w
             # 피라미딩 추가 (신규 진입 다음 순서, 같은 한도 안에서)
             for i, w in list(pend_add.items()):
@@ -146,14 +232,19 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
                     continue
                 c = val * buy_c[i]
                 cash -= val + c; cost_paid += c; turnover += val
-                sh[i] += val / px; basis[i] += val + c; adds[i] += 1
+                sh[i] += val / px; basis[i] += val + c; binv[i] += val + c; adds[i] += 1
                 gross_now += w; mkt_w[mk[i]] += w
             pend_buy, pend_add = {}, {}
+        if ctx is not None:
+            ctx["held"][ctx["name"]] = set(np.nonzero(sh > 0)[0].tolist())
         # (4) 평가
         held = sh > 0
         mv = (sh[held] * np.nan_to_num(Cff[d, held])).sum()
         nav = cash + mv
         navs.append(nav); gross_h.append(mv / nav if nav > 0 else 0); npos_h.append(int(held.sum()))
+        if nav > 0:
+            for i in np.nonzero(held)[0]:                          # 종목별 비중 기록 (집중도 점검용, 희소 형식)
+                pos_log.append((d, i, sh[i] * np.nan_to_num(Cff[d, i]) / nav))
         cost_h.append(cost_paid - c_day)
         nav_prev = nav
         if d == t1 - 1 and not live:
@@ -189,7 +280,8 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
             if why:
                 pend_sell[i] = why
             elif py_on and adds[i] < int(py.get("max_adds", 1)) and d - ent_t[i] >= int(py.get("min_days", 10)) \
-                    and np.isfinite(PYL[d, i]) and c_ > PYL[d, i]:
+                    and np.isfinite(PYL[d, i]) and c_ > PYL[d, i] \
+                    and (not py.get("require_profit") or c_ > basis[i] / sh[i]):
                 pend_add[i] = float(py.get("add_frac", 0.5)) * w_in[i]
         # (6) 진입 후보
         slots = pf["max_pos"] - (int(held.sum()) - len(pend_sell))
@@ -236,6 +328,11 @@ def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
         tr["market"] = fs.market.reindex(tr.ticker).values
         names = fs.ds.meta["name"] if "name" in fs.ds.meta else None
         tr["name"] = names.reindex(tr.ticker).values if names is not None else ""
+    if pos_log:
+        pl = np.array(pos_log)
+        res.attrs["weights"] = _Box(pd.DataFrame({"date": dates[pl[:, 0].astype(int)], "ticker": tick[pl[:, 1].astype(int)], "w": pl[:, 2]}))
+    else:
+        res.attrs["weights"] = _Box(pd.DataFrame(columns=["date", "ticker", "w"]))
     res.attrs.update(cost_paid=cost_paid, turnover=turnover, exec_price="O" if use_open else "HLC3",
                      borrow_paid=borrow_paid)
     # 현재 보유

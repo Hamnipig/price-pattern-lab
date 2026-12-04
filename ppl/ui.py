@@ -216,7 +216,7 @@ def strategy_editor(spec: dict, markets: list[str]):
             b["kind"] = st.selectbox("지표", kinds, index=kinds.index(b["kind"]), format_func=lambda x: BREADTH_KINDS[x],
                                      key=k("b_kind"))
             c = st.columns(4)
-            if b["kind"] == "trend":
+            if b["kind"] in ("trend", "trend_pos"):
                 b["fast"] = int(c[0].number_input("MA 빠름", 5, 120, int(b["fast"]), 5, key=k("b_f")))
                 b["slow"] = int(c[1].number_input("MA 느림", 10, 250, int(b["slow"]), 5, key=k("b_s")))
             elif b["kind"] == "above_ma":
@@ -225,7 +225,7 @@ def strategy_editor(spec: dict, markets: list[str]):
                 b["hl_n"] = int(c[0].number_input("신고가·신저가 기간(일)", 20, 252, int(b["hl_n"]), 10, key=k("b_hl")))
             b["smooth"] = int(c[2].number_input("평활 이동평균(일, 1=없음)", 1, 60, int(b["smooth"]), 1, key=k("b_sm")))
             b["universe"] = c[3].radio("집계 대상", ["all", "liquid"], index=["all", "liquid"].index(b["universe"]),
-                                       format_func=lambda x: "보통주 전체" if x == "all" else "유니버스(거래대금 하한 통과)",
+                                       format_func=lambda x: "보통주 전체" if x == "all" else "전략 유니버스 (시장·시총·거래대금 조건 포함)",
                                        key=k("b_u"))
             b["source"] = st.radio("어느 시장의 폭으로 판정?", ["own", "KOSPI"], index=["own", "KOSPI"].index(b.get("source", "own")),
                                    format_func=lambda x: "종목이 속한 시장" if x == "own" else "모두 KOSPI 폭", horizontal=True, key=k("b_src"))
@@ -248,7 +248,9 @@ def strategy_editor(spec: dict, markets: list[str]):
                 b["scale_lo"] = c[0].number_input("노출 0%가 되는 분위수", 0.0, 1.0, float(b["scale_lo"]), 0.05, key=k("b_lo"))
                 b["scale_hi"] = c[1].number_input("노출 100%가 되는 분위수", 0.0, 1.0, float(b["scale_hi"]), 0.05, key=k("b_hi"))
                 b["scale_floor"] = c[2].number_input("최소 노출", 0.0, 1.0, float(b.get("scale_floor", 0.0)), 0.05, key=k("b_fl"))
-                st.caption("노출 조절은 신규 매수 한도에만 적용됩니다 (보유 종목을 강제로 줄이지 않음).")
+                b["trim"] = st.checkbox("보유분도 한도까지 줄이기", bool(b.get("trim")), key=k("b_trim"),
+                                        help="끄면 신규·추가 매수 한도만 줄입니다. 켜면 총 노출이 한도를 넘는 만큼 보유 종목을 같은 비율로 "
+                                             "다음 날 일부 매도합니다 (고노출 상태에서의 급락 위험을 직접 줄이는 장치).")
             b["min_obs"] = int(c[3].number_input("분위수 계산 최소 관측일", 60, 1000, int(b["min_obs"]), 21, key=k("b_mo")))
 
     with st.expander("② 필수 관문 (Gate) — 모두 만족해야 후보" + star(prefix="gates."), expanded=True):
@@ -334,6 +336,9 @@ def strategy_editor(spec: dict, markets: list[str]):
         p["kosdaq_cap"] = c[2].number_input("KOSDAQ 합계 상한", 0.0, 3.0, float(p.get("kosdaq_cap", 1.0)), 0.05, key=k("kq"))
         sm = c[3].number_input("업종당 최대 종목 (0=제한 없음)", 0, 50, int(p.get("sector_max") or 0), 1, key=k("sm"))
         p["sector_max"] = int(sm) or None
+        pc = st.number_input("종목당 비중 상한 (0=없음) — 넘으면 다음 날 상한까지 일부 매도", 0.0, 1.0, float(p.get("pos_cap") or 0.0), 0.05,
+                             key=k("pcap"), help="상승으로 커진 종목의 집중을 막는다. 공모펀드 규제(동일종목 10%, 조건부 25%) 대응 점검용")
+        p["pos_cap"] = float(pc) or 0.0
         py = spec.setdefault("pyramid", {"on": False, "min_days": 10, "lookback": 10, "use_high": True, "add_frac": 0.5, "max_adds": 1})
         py["on"] = st.checkbox("**피라미딩** (7·8강) — 보유 n일 이상 & 종가가 직전 m일 고가 돌파 시 원 진입의 일정 비율 추가", py.get("on", False), key=k("py"))
         if py["on"]:
@@ -343,6 +348,8 @@ def strategy_editor(spec: dict, markets: list[str]):
             py["use_high"] = c[2].checkbox("고가 기준 (끄면 종가)", py.get("use_high", True), key=k("py_h"))
             py["add_frac"] = c[3].number_input("추가 비율 (원 진입 대비)", 0.1, 2.0, float(py["add_frac"]), 0.1, key=k("py_f"))
             py["max_adds"] = int(c[4].number_input("최대 추가 횟수", 1, 5, int(py.get("max_adds", 1)), 1, key=k("py_n")))
+            py["require_profit"] = st.checkbox("수익 중일 때만 추가 (종가 > 평균 매입가)", bool(py.get("require_profit")), key=k("py_p"),
+                                               help="손실 중인 포지션에 물타기가 되는 것을 막는 구조적 조건")
             st.caption("강의 설정: 10거래일 · 직전 10일 고가 · 50% · 1회, 평균 노출 유지를 위해 진입 비중 배수 0.87")
 
     with st.expander("⑦ 체결 · 비용 · 기간" + star("costs"), expanded=False):

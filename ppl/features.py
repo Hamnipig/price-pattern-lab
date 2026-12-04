@@ -85,6 +85,12 @@ class FeatureStore:
                 d = (mf < ms) & (mf.diff() < 0) & (ms.diff() < 0)
                 valid = ms.notna() & ms.shift(1).notna() & mask
                 num = u.astype(float) - d.astype(float)
+            elif kind == "trend_pos":
+                C64 = C.astype("float64")
+                mf = C64.rolling(fast, min_periods=fast).mean()
+                ms = C64.rolling(slow, min_periods=slow).mean()
+                valid = ms.notna() & ms.shift(1).notna() & mask
+                num = ((mf > ms) & (mf.diff() > 0) & (ms.diff() > 0)).astype(float)
             elif kind == "above_ma":
                 m = self.ma(ma_n)
                 valid = m.notna() & mask

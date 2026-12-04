@@ -1,0 +1,100 @@
+"""2026-12 보완 옵션: 계좌 간 중복 금지(나란히 실행), 종목 비중 상한, 시장 폭 보유 축소, 수익 중 피라미딩, 스팩 판정."""
+import copy
+import re
+import numpy as np
+import pandas as pd
+import pytest
+from ppl import build_signals, backtest, FeatureStore, load_dataset
+from ppl.engine import backtest_joint
+from ppl.presets import preset_qpi, preset_qpi_pyramid, preset_qpi_plus
+from ppl.analysis import combine_accounts, combined_exposure
+
+
+@pytest.fixture(scope="module")
+def fs(store):
+    return store
+
+
+def _loose(kind="Quality"):
+    """합성 데이터에서도 거래가 충분히 나도록 조건을 푼 강의형 전략."""
+    s = preset_qpi_pyramid(kind)
+    s["universe"].update(top_cap=0, top_tv=0, markets=["KOSPI", "KOSDAQ"])
+    s["gates"]["ALL"]["rel_strength"]["on"] = False
+    s["gates"]["ALL"]["day_return_band"]["on"] = False
+    s["trigger"] = {m: {**t, "tv_lo": 0.0, "n": 20} for m, t in s["trigger"].items()}
+    s["period"].update(start="2018-01-02", end=None)
+    return s
+
+
+def test_joint_without_block_matches_independent(fs):
+    specs = {"a": _loose(), "b": _loose("Power")}
+    specs["b"]["sizing"]["nav_pct"] = 0.1
+    sigs = {k: build_signals(fs, s) for k, s in specs.items()}
+    J = backtest_joint(fs, sigs, specs, no_dup=False)
+    for k in specs:
+        r, t = backtest(fs, sigs[k], specs[k])
+        assert np.allclose(J[k][0].nav.values, r.nav.values)
+        assert len(J[k][1]) == len(t)
+
+
+def test_joint_no_duplicates(fs):
+    specs = {"a": _loose(), "b": _loose()}
+    sigs = {k: build_signals(fs, s) for k, s in specs.items()}
+    free = backtest_joint(fs, sigs, specs, no_dup=False)
+    J = backtest_joint(fs, sigs, specs, no_dup=True)
+    comb = combine_accounts({k: J[k][0].nav for k in J}, {"a": .5, "b": .5})
+    ce = combined_exposure(J, comb)
+    assert ce["dup_days"] == 0.0
+    comb_f = combine_accounts({k: free[k][0].nav for k in free}, {"a": .5, "b": .5})
+    assert combined_exposure(free, comb_f)["dup_days"] > 0.5         # 같은 전략 두 개면 원래 거의 매일 겹친다
+    assert len(J["b"][1]) < len(free["b"][1])
+
+
+def test_position_cap_trims(fs):
+    s = _loose(); s["sizing"]["nav_pct"] = 0.3
+    base = backtest(fs, build_signals(fs, s), s)[0]
+    s2 = copy.deepcopy(s); s2["portfolio"]["pos_cap"] = 0.32
+    r2 = backtest(fs, build_signals(fs, s2), s2)[0]
+    w1, w2 = base.attrs["weights"].value, r2.attrs["weights"].value
+    assert w1.w.max() > 0.40
+    assert w2.w.max() < w1.w.max()
+    # 상한을 넘은 다음 날에는 상한 근처로 내려와 있어야 한다 (하루 가격 변동만큼의 여유)
+    over = w2[w2.w > 0.32 * 1.35]
+    assert len(over) <= max(3, int(0.01 * len(w2)))
+
+
+def test_breadth_trim_cuts_holdings(fs):
+    s = _loose()
+    sig = build_signals(fs, s)
+    d = sig.entry.index
+    e = pd.DataFrame(1.0, index=d, columns=["KOSPI", "KOSDAQ"])
+    cut = d[d.get_loc(pd.Timestamp("2019-06-03")) if pd.Timestamp("2019-06-03") in d else 600]
+    e.loc[cut:] = 0.0
+    sig.exposure = e
+    s["breadth"].update(on=True, trim=False)
+    keep = backtest(fs, sig, s)[0]
+    s["breadth"]["trim"] = True
+    trim = backtest(fs, sig, s)[0]
+    after = trim.gross[trim.index > cut]
+    assert after.iloc[1:].max() < 1e-9                               # 한도 0 → 다음 날 전부 축소, 이후 매수 없음
+    assert keep.gross[keep.index > cut].iloc[1:5].max() > 0          # 끄면 보유분은 남는다
+
+
+def test_pyramid_only_in_profit(fs):
+    s = _loose()
+    r0, t0 = backtest(fs, build_signals(fs, s), s)
+    s["pyramid"]["require_profit"] = True
+    r1, t1 = backtest(fs, build_signals(fs, s), s)
+    assert t1.adds.sum() <= t0.adds.sum()
+
+
+def test_plus_preset():
+    s = preset_qpi_plus("Power")
+    assert s["portfolio"]["max_gross"] == 1.5 and s["pyramid"]["require_profit"] and s["pyramid"]["on"]
+
+
+def test_spac_name_rule():
+    pat = re.compile(r"스팩\s*\d*\s*호?$|스팩\d|기업인수목적")
+    assert not pat.search("아인스팩씨엔에스") and not pat.search("아스팩오일")
+    for n in ("하나머스트스팩", "엔에이치스팩10호", "IBKS제23호스팩", "DB금융스팩12호"):
+        assert pat.search(n)

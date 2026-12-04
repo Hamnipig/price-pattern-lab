@@ -6,10 +6,10 @@ import plotly.express as px
 import streamlit as st
 from ppl.ui import init_state, require_store, set_spec, equity_chart, stats_table, pct_table
 from ppl.strategy import build_signals
-from ppl.engine import backtest
+from ppl.engine import backtest, backtest_joint
 from ppl.metrics import perf_stats
 from ppl.presets import BUILTIN, list_user_strategies, load_strategy
-from ppl.analysis import target_exposure, stress_tests, combine_accounts
+from ppl.analysis import target_exposure, stress_tests, combine_accounts, combined_exposure
 
 st.set_page_config(page_title="강건성 · 계좌 결합 · Price Pattern Lab", page_icon="🛡️", layout="wide")
 init_state()
@@ -88,20 +88,27 @@ with tab3:
     if picks:
         cols = st.columns(len(picks))
         wts = {}
-        dflt = {"강의 GPT v2 · Quality": 0.4, "강의 GPT v2 · Power": 0.4, "강의 GPT v2 · Impulse": 0.2}
+        dflt = {f"강의 GPT v2 · {k}{sfx}": w for k, w in (("Quality", .4), ("Power", .4), ("Impulse", .2))
+                for sfx in ("", " + 피라미딩", " + 보완")}
         for col, p in zip(cols, picks):
             wts[p] = col.number_input(f"비중: {p}", 0.0, 1.0, float(dflt.get(p, round(1 / len(picks), 2))), 0.05, key=f"cw.{p}")
         c = st.columns(4)
         reb = c[0].selectbox("재배분 주기", ["YE", "QE", "ME", None],
                              format_func=lambda x: {"YE": "연 1회", "QE": "분기", "ME": "월", None: "재배분 없음"}[x])
-        norm = c[1].checkbox("각 계좌 평균 노출을 먼저 맞춤", False, help="켜면 계좌마다 '노출 맞추기'를 한 뒤 결합 (시간이 더 걸림)")
+        nodup = st.checkbox("계좌 간 중복 종목 금지 — 다른 계좌가 보유 중인 종목은 신규 매수하지 않음", False,
+                            help="계좌를 나눠도 같은 종목을 여러 계좌가 동시에 사면 합산 집중도가 커집니다. 켜면 모든 계좌를 같은 날짜로 "
+                                 "나란히 돌리며, 같은 날 겹치면 목록 앞쪽 계좌가 먼저 삽니다. 실데이터 점검: 4:4:2에서 수익의 상당 부분이 "
+                                 "이 '겹침'에서 나와, 켜면 같은 노출에서도 CAGR이 크게 낮아집니다.")
+        norm = c[1].checkbox("각 계좌 평균 노출을 먼저 맞춤", False, disabled=nodup,
+                             help="켜면 계좌마다 '노출 맞추기'를 한 뒤 결합 (시간이 더 걸림). 중복 금지와 함께 쓸 수 없음")
         tgt_c = c[2].number_input("맞출 평균 노출", 0.1, 3.0, 0.70, 0.05, disabled=not norm)
         markets = c[3].multiselect("대상 시장 덮어쓰기", fs.ds.markets, default=[],
                                    help="비워 두면 각 전략 설정 그대로. 강의 재현은 KOSPI만 선택")
         if st.button("▶ 계좌 결합 실행", type="primary"):
-            navs, gross, single = {}, {}, {}
+            navs, gross, single, results = {}, {}, {}, {}
             bar = st.progress(0.0)
-            for j, p in enumerate(picks):
+            sps = {}
+            for p in picks:
                 if p == "(현재 편집 중인 전략)":
                     sp = copy.deepcopy(spec)
                 elif p.startswith("[저장] "):
@@ -110,11 +117,28 @@ with tab3:
                     sp = BUILTIN[p]()
                 if markets:
                     sp["universe"]["markets"] = markets
-                bar.progress(j / len(picks), f"{p} 실행 중…")
-                if norm:
-                    _, r, t, _ = target_exposure(fs, sp, tgt_c, "mean")
-                else:
-                    r, t = backtest(fs, build_signals(fs, sp), sp)
+                sps[p] = sp
+            if nodup:                                       # 같은 날짜로 나란히 돌리려면 기간을 맞춘다
+                start = max(pd.Timestamp(s["period"]["start"]) for s in sps.values())
+                ends = [pd.Timestamp(s["period"]["end"]) for s in sps.values() if s["period"].get("end")]
+                for s in sps.values():
+                    s["period"]["start"] = str(start.date())
+                    s["period"]["end"] = str(min(ends).date()) if ends else None
+                sigs = {}
+                for j, (p, sp) in enumerate(sps.items()):
+                    bar.progress(j / (len(sps) + 1), f"{p} 신호 계산 중…")
+                    sigs[p] = build_signals(fs, sp)
+                bar.progress(len(sps) / (len(sps) + 1), "계좌를 나란히 실행 중…")
+                results = backtest_joint(fs, sigs, sps, no_dup=True)
+            else:
+                for j, (p, sp) in enumerate(sps.items()):
+                    bar.progress(j / len(picks), f"{p} 실행 중…")
+                    if norm:
+                        _, r, t, _ = target_exposure(fs, sp, tgt_c, "mean")
+                    else:
+                        r, t = backtest(fs, build_signals(fs, sp), sp)
+                    results[p] = (r, t)
+            for p, (r, t) in results.items():
                 navs[p], gross[p] = r.nav, r.gross
                 single[p] = perf_stats(r.nav, bench, t, r.gross)
             bar.empty()
@@ -122,7 +146,8 @@ with tab3:
             g = sum(gross[k].reindex(comb.index).ffill() * comb[f"비중:{k}"].shift(1).fillna(comb[f"비중:{k}"].iloc[0])
                     for k in navs if f"비중:{k}" in comb)
             single["결합 계좌"] = perf_stats(comb.nav, bench, None, g)
-            ss["combo"] = {"comb": comb, "navs": navs, "single": single, "gross": g}
+            ce = combined_exposure(results, comb)
+            ss["combo"] = {"comb": comb, "navs": navs, "single": single, "gross": g, "ce": ce, "nodup": nodup}
     cb = ss.get("combo")
     if cb:
         st.dataframe(stats_table(cb["single"]), width="stretch")
@@ -134,6 +159,24 @@ with tab3:
         c[1].plotly_chart(px.imshow(corr, text_auto=".2f", color_continuous_scale="Blues", zmin=0, zmax=1,
                                     title="일간 수익률 상관").update_layout(height=420), width="stretch")
         st.caption("결합 노출 = 각 계좌 노출 × 그 계좌의 전일 비중 합. 재배분 거래비용은 반영하지 않았습니다 (연 1회 기준 영향 작음).")
+        ce = cb.get("ce")
+        if ce is not None:
+            st.markdown("**결합 기준 종목 집중도** — 계좌를 나눠도 같은 종목을 여러 계좌가 들면 합산 비중이 커집니다. "
+                        "공모펀드는 동일 종목 10%(조건부 25%) 한도가 있어 운용 형태에 맞는지 확인하세요.")
+            mx = ce["max_name"]
+            m = st.columns(5)
+            m[0].metric("한 종목 최대 비중", f"{mx.max():.1%}")
+            m[1].metric("한 종목 10% 초과일", f"{(mx > 0.10).mean():.0%}")
+            m[2].metric("한 종목 25% 초과일", f"{(mx > 0.25).mean():.0%}")
+            m[3].metric("2개 이상 계좌가 같은 종목 보유일", f"{ce['dup_days']:.0%}")
+            m[4].metric("결합 노출 최대", f"{ce['gross'].max():.0%}")
+            by = ce["by_name"]
+            if len(by):
+                top = by.reset_index().groupby("ticker").agg(최대비중=("cw", "max"), 보유일=("cw", "size"), 최대계좌수=("n", "max"))
+                nm = fs.ds.meta["name"] if "name" in fs.ds.meta else None
+                if nm is not None:
+                    top.insert(0, "종목명", nm.reindex(top.index).values)
+                st.dataframe(top.sort_values("최대비중", ascending=False).head(15).style.format({"최대비중": "{:.1%}"}), width="stretch")
 
 
 # ------------------------------------------------------------------ ④ 핵심 조건 민감도

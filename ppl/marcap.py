@@ -68,7 +68,8 @@ def _read_year(path, allowed, start, end):
     wide["MKT"] = df.pivot(index="Date", columns="Code", values="_mkt").astype("float32")
     names = df.groupby("Code", observed=True)["Name"].last().astype(str)
     mk = df.groupby(["Code", "Market"], observed=True).size()
-    is_spac = df["Name"].astype(str).str.contains("스팩") | dept.str.contains("SPAC", na=False)
+    # 이름에 '스팩'이 들어간 일반 기업(예: 아인스팩씨엔에스)을 잘못 빼지 않도록 '…스팩', '…스팩N호' 형태만 스팩으로 본다
+    is_spac = df["Name"].astype(str).str.contains(r"스팩\s*\d*\s*호?$|스팩\d|기업인수목적", regex=True) | dept.str.contains("SPAC", na=False)
     df["_spac"] = is_spac.values
     # 스팩은 '그날' 기준으로 표시: 스팩 합병 상장 기업은 같은 코드를 이어 쓰므로 합병 후 기간은 남겨야 한다
     wide["SPAC"] = df.pivot(index="Date", columns="Code", values="_spac").fillna(False).astype(bool)

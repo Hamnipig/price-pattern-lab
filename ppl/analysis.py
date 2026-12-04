@@ -168,3 +168,27 @@ def _period_end(dt, idx, freq):
     if freq == "ME":
         return (nxt.month != dt.month) or (nxt.year != dt.year)
     return False
+
+
+def combined_exposure(results: dict, comb: pd.DataFrame) -> dict:
+    """독립 계좌 결합 기준 총 노출과 종목 집중도.
+    results: {계좌: (res, tr)} — res.attrs['weights'](날짜·종목·계좌 내 비중) 필요. comb: combine_accounts 결과(비중:계좌 열)."""
+    idx = comb.index
+    gross = sum(comb[f"비중:{k}"] * results[k][0]["gross"].reindex(idx).fillna(0) for k in results)
+    parts = []
+    for k, (res, _) in results.items():
+        w = res.attrs.get("weights")
+        w = getattr(w, "value", w)
+        if w is None or not len(w):
+            continue
+        w = w.copy()
+        w["cw"] = w["w"].values * comb[f"비중:{k}"].reindex(w["date"]).values
+        w["acct"] = k
+        parts.append(w)
+    if not parts:
+        return {"gross": gross, "max_name": pd.Series(0.0, index=idx), "dup_days": 0.0, "by_name": pd.DataFrame()}
+    allw = pd.concat(parts)
+    by = allw.groupby(["date", "ticker"]).agg(cw=("cw", "sum"), n=("acct", "nunique"))
+    max_name = by["cw"].groupby(level=0).max().reindex(idx).fillna(0.0)
+    dup = (by["n"] >= 2).groupby(level=0).any().reindex(idx).fillna(False)
+    return {"gross": gross, "max_name": max_name, "dup_days": float(dup.mean()), "by_name": by}

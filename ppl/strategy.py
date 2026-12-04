@@ -15,6 +15,7 @@
 from __future__ import annotations
 import copy, json, hashlib
 from dataclasses import dataclass
+import json
 import numpy as np
 import pandas as pd
 from .features import FeatureStore
@@ -102,12 +103,13 @@ BREADTH_KINDS = {
     "net_adv": "순상승비율: (상승 종목 − 하락 종목) ÷ 유효 종목",
     "above_ma": "N일선 위 종목 비중",
     "hi_lo": "신고가 − 신저가: (N일 신고가 종목 − N일 신저가 종목) ÷ 유효 종목",
+    "trend_pos": "추세 유지 비율: 절대추세 3조건(MA빠름>MA느림 & 두 선 상승)을 만족하는 종목 ÷ 판정 종목",
 }
 
 DEFAULT_BREADTH = {"on": False, "kind": "trend", "fast": 20, "slow": 40, "ma_n": 200, "hl_n": 252, "smooth": 1,
                    "universe": "all", "source": "own", "mode": "gate", "rule": "quantile",
                    "off_below": 0.2, "on_above": 0.2, "scale_lo": 0.1, "scale_hi": 0.5, "scale_floor": 0.0,
-                   "min_obs": 252, "exit_all": False}
+                   "min_obs": 252, "exit_all": False, "trim": False}
 
 
 def default_spec(name="새 전략"):
@@ -123,8 +125,8 @@ def default_spec(name="새 전략"):
         "exits": {k: {"on": False, **{p: v[0] for p, v in m["params"].items()}} for k, m in EXITS.items()},
         "sizing": {"method": "risk", "risk_per_trade": 0.0025, "stop_k": 2.5, "w_cap": 0.05, "w_equal": 0.02,
                    "atr_target": 0.005, "nav_pct": 0.04, "scale": 1.0},
-        "pyramid": {"on": False, "min_days": 10, "lookback": 10, "use_high": True, "add_frac": 0.5, "max_adds": 1},
-        "portfolio": {"max_pos": 30, "max_gross": 1.0, "kosdaq_cap": 0.4, "sector_max": 3},
+        "pyramid": {"on": False, "min_days": 10, "lookback": 10, "use_high": True, "add_frac": 0.5, "max_adds": 1, "require_profit": False},
+        "portfolio": {"max_pos": 30, "max_gross": 1.0, "kosdaq_cap": 0.4, "sector_max": 3, "pos_cap": 0.0},
         "execution": {"price": "O", "gap_max": 0.07, "limit": 0.295},
         "costs": {"commission": 0.00015, "tax_KOSPI": 0.0020, "tax_KOSDAQ": 0.0020,
                   "slip_KOSPI": 0.00075, "slip_KOSDAQ": 0.0015, "borrow_rate": 0.04},
@@ -383,7 +385,7 @@ def breadth_signals(fs: FeatureStore, spec, base):
     b = {**DEFAULT_BREADTH, **spec.get("breadth", {})}
     C = fs.C
     mask = base if b["universe"] == "liquid" else (fs.tradable & fs.is_common)
-    mkey = f"liquid:{spec['universe']['tv_min_eok']}:{spec['universe'].get('common_only')}" if b["universe"] == "liquid" else "all"
+    mkey = ("liquid:" + json.dumps(spec["universe"], sort_keys=True, ensure_ascii=False, default=str)) if b["universe"] == "liquid" else "all"
     br = fs.breadth(b["kind"], mask, mkey, int(b["fast"]), int(b["slow"]), int(b["ma_n"]), int(b["hl_n"]), int(b["smooth"]))
     allow = pd.DataFrame(True, index=C.index, columns=C.columns)
     expo = pd.DataFrame(1.0, index=C.index, columns=br.columns)

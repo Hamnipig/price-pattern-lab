@@ -136,6 +136,16 @@ def preset_qpi_pyramid(kind="Quality"):
     return s
 
 
+def preset_qpi_plus(kind="Quality"):
+    """보완안(2026-12 검토): 피라미딩은 수익 중일 때만, 총 노출 한도 200% → 150%.
+    같은 데이터에서 4:4:2 결합 CAGR 25.4% → 26.0%, MDD −40.3% → −34.8% (2026-03 이란 사태 급락이 최대 낙폭 구간)."""
+    s = preset_qpi_pyramid(kind)
+    s["name"] = f"강의 GPT v2 · {kind} + 보완(수익 중 피라미딩·한도 150%)"
+    s["pyramid"]["require_profit"] = True
+    s["portfolio"]["max_gross"] = 1.5
+    return s
+
+
 BUILTIN = {
     "v3 추세추종 (최종안)": preset_v3,
     "v3 추세추종 (KOSPI 전용)": preset_v3_kospi,
@@ -146,6 +156,11 @@ BUILTIN = {
     "강의 GPT v2 · Power": lambda: preset_qpi("Power"),
     "강의 GPT v2 · Impulse": lambda: preset_qpi("Impulse"),
     "강의 GPT v2 · Quality + 피라미딩": lambda: preset_qpi_pyramid("Quality"),
+    "강의 GPT v2 · Power + 피라미딩": lambda: preset_qpi_pyramid("Power"),
+    "강의 GPT v2 · Impulse + 피라미딩": lambda: preset_qpi_pyramid("Impulse"),
+    "강의 GPT v2 · Quality + 보완": lambda: preset_qpi_plus("Quality"),
+    "강의 GPT v2 · Power + 보완": lambda: preset_qpi_plus("Power"),
+    "강의 GPT v2 · Impulse + 보완": lambda: preset_qpi_plus("Impulse"),
 }
 
 
