@@ -16,6 +16,22 @@ KEY = {
              what="지수가 200일선 아래면 신규 매수 중단",
              why="추세추종 손실은 약세장과 약세장 직후 급반등에서 몰려 나온다. 시장 추세로 매수를 끄면 낙폭이 크게 준다.",
              src="Faber(2007) 10개월 이동평균 타이밍 · Daniel & Moskowitz(2016) 모멘텀 붕괴는 약세장 뒤 '패닉 국면'에 집중"),
+        dict(id="trend", path="gates.trend", level=3, area="② 종목 장기 추세 (200일선 위·50>200)", effect="MDD·CAGR",
+             what="종목 자체가 장기 상승 추세일 때만 후보",
+             why="시장 국면과 별개로, 하락 추세 종목의 돌파는 실패가 잦다. 실데이터에서 국면 필터 다음으로 영향이 컸다.",
+             src="이 대시보드: v3 KOSPI에서 끄면 CAGR −4.0%p, MDD −12.7%p"),
+        dict(id="rel_strength", path="gates.rel_strength", level=3, area="② 상대강도(12-1 모멘텀) 상위 N", effect="CAGR·MDD",
+             what="최근 1개월을 뺀 12개월 수익률 순위 상위 종목만",
+             why="이미 강한 종목에서만 돌파를 사면 성공률이 높아진다. 강의 GPT v2의 뼈대이며, 끄면 후보가 폭증해 성과와 낙폭이 모두 크게 나빠졌다.",
+             src="강의 6·7강 Skip-1M 12M Top40/60 · 이 대시보드: Quality에서 끄면 CAGR −32.6%p, MDD −40.4%p"),
+        dict(id="abs_trend", path="gates.abs_trend", level=2, area="② 절대추세 3조건", effect="MDD",
+             what="MA20>MA40, 두 선 모두 상승",
+             why="단기 추세가 살아 있는 종목만 남긴다. 청산의 '추세 이탈'과 짝을 이룬다.",
+             src="강의 6·7강 GPT v2 · 강의 4강 추세 폭 정의"),
+        dict(id="day_return_band", path="gates.day_return_band", level=2, area="② 신호일 상승률 구간", effect="MDD·CAGR",
+             what="돌파일 상승률로 Quality(≤5%)·Power(5~10%)·Impulse(≥10%) 분리",
+             why="같은 돌파라도 당일 급등 폭에 따라 이후 성과·낙폭이 크게 달랐다.",
+             src="강의 6·7강 Q·P·I · 이 대시보드: Quality에서 끄면 CAGR −23.7%p, MDD −34.7%p"),
         dict(id="breadth", path="breadth", level=2, area="①-2 시장 폭", effect="MDD",
              what="추세 폭이 과거 하위 20%면 신규 매수 중단",
              why="지수가 버텨도 다수 종목이 무너지는 국면을 걸러 준다. 강의 4강에서 가장 쓸모 있던 활용법이 '하위 구간 회피'.",
@@ -208,7 +224,9 @@ def run_sensitivity(fs, spec, bench=None, progress=None):
         sp = copy.deepcopy(spec)
         fn(sp)
         s = one(sp)
-        rows.append({"조건": lab, "영역": kmap.get(kid, {}).get("area", kid), "CAGR": s.get("CAGR"), "MDD": s.get("MDD"),
+        from .strategy import GATES
+        area = kmap.get(kid, {}).get("area") or (f"② {GATES[kid]['label']}" if kid in GATES else kid)
+        rows.append({"조건": lab, "영역": area, "CAGR": s.get("CAGR"), "MDD": s.get("MDD"),
                      "Sharpe": s.get("Sharpe"), "ΔCAGR": s.get("CAGR", np.nan) - base.get("CAGR", np.nan),
                      "ΔMDD": s.get("MDD", np.nan) - base.get("MDD", np.nan),
                      "ΔSharpe": s.get("Sharpe", np.nan) - base.get("Sharpe", np.nan), "평균 노출": s.get("평균 노출")})
