@@ -60,3 +60,14 @@ def test_live_page(sample_dir, monkeypatch):
     assert "live" in at.session_state
     [b for b in at.button if "보유 종목 판정" in b.label][0].click().run()
     assert not at.exception, at.exception
+
+
+def test_taa_page(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "7_자산배분_TAA.py"), default_timeout=600)
+    at.run()
+    [b for b in at.button if "가상 예시" in b.label][0].click().run()
+    assert not at.exception, at.exception
+    [b for b in at.button if b.label == "▶ 실행"][0].click().run()
+    assert not at.exception, at.exception
+    assert "taa_res" in at.session_state
