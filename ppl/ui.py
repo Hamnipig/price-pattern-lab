@@ -352,8 +352,9 @@ def strategy_picker():
     c1, c2 = st.columns([3, 1])
     pick = c1.selectbox("불러올 전략", opts, key="pick_strategy")
     if c2.button("불러오기", width="stretch"):
-        name = pick.replace("[저장] ", "")
-        set_spec(load_strategy(name))
+        user = pick.startswith("[저장] ")
+        name = pick[len("[저장] "):] if user else pick
+        set_spec(load_strategy(name, user=user))
         st.rerun()
 
 

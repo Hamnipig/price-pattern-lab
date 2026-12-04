@@ -17,6 +17,9 @@ fs = require_store()
 ss = st.session_state
 st.title("🧪 전략 백테스트")
 
+if ss.get("_save_msg"):
+    st.success(ss.pop("_save_msg"))
+
 left, right = st.columns([5, 7], gap="large")
 with left:
     strategy_picker()
@@ -24,7 +27,13 @@ with left:
     c1, c2, c3 = st.columns(3)
     run = c1.button("▶ 백테스트 실행", type="primary", width="stretch")
     if c2.button("💾 전략 저장", width="stretch"):
-        st.toast(f"strategies/{save_strategy(spec)}.json 저장")
+        before = spec["name"]
+        saved = save_strategy(spec)
+        msg = (f"기본 프리셋과 이름이 같아 '{saved}'(으)로 저장했습니다." if spec["name"] != before else f"'{saved}' 저장했습니다.") \
+            + f" 다시 쓸 때는 목록의 '[저장] {saved}'를 고르세요. 웹 서버가 재시작되면 저장한 전략이 사라질 수 있으니 중요한 전략은 JSON으로도 내려받아 두세요."
+        ss["_save_msg"] = msg
+        set_spec(spec)
+        st.rerun()
     c3.download_button("JSON 내려받기", json.dumps(spec, ensure_ascii=False, indent=2), f"{spec['name']}.json",
                        width="stretch")
     up = st.file_uploader("전략 JSON 올리기", type="json")

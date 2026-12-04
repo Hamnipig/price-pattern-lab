@@ -153,16 +153,24 @@ def list_user_strategies():
     return sorted(os.path.splitext(os.path.basename(p))[0] for p in glob.glob(os.path.join(STRAT_DIR, "*.json")))
 
 
-def load_strategy(name):
-    if name in BUILTIN:
+def load_strategy(name, user=False):
+    """user=True: 저장한 전략 파일을 읽는다 (기본 프리셋과 이름이 같아도 파일 우선)."""
+    path = os.path.join(STRAT_DIR, f"{name}.json")
+    if not user and name in BUILTIN:
         return BUILTIN[name]()
-    with open(os.path.join(STRAT_DIR, f"{name}.json"), encoding="utf-8") as f:
+    if not os.path.isfile(path) and name in BUILTIN:
+        return BUILTIN[name]()
+    with open(path, encoding="utf-8") as f:
         return merge_defaults(json.load(f))
 
 
 def save_strategy(spec, name=None):
+    """저장 후 실제 파일 이름을 돌려준다. 기본 프리셋과 같은 이름이면 '(수정본)'을 붙여 헷갈리지 않게 한다."""
     os.makedirs(STRAT_DIR, exist_ok=True)
-    name = name or spec["name"]
+    name = (name or spec["name"]).strip()
+    if name in BUILTIN:
+        name = f"{name} (수정본)"
+        spec["name"] = name
     safe = "".join(ch for ch in name if ch not in '\\/:*?"<>|').strip() or "strategy"
     with open(os.path.join(STRAT_DIR, f"{safe}.json"), "w", encoding="utf-8") as f:
         json.dump(spec, f, ensure_ascii=False, indent=2)

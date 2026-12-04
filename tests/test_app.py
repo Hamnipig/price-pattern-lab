@@ -71,3 +71,29 @@ def test_taa_page(monkeypatch):
     [b for b in at.button if b.label == "▶ 실행"][0].click().run()
     assert not at.exception, at.exception
     assert "taa_res" in at.session_state
+
+
+def test_saved_strategy_with_preset_name_loads_saved_version(sample_dir, monkeypatch, tmp_path):
+    """기본 프리셋 이름 그대로 저장한 전략을 불러오면 저장본이 나와야 한다 (프리셋으로 덮이면 안 됨)."""
+    import ppl.presets as pr
+    monkeypatch.setattr(pr, "STRAT_DIR", str(tmp_path))
+    sp = pr.BUILTIN["v3 추세추종 (최종안)"]()
+    sp["portfolio"]["max_pos"] = 7
+    # 예전 버전처럼 프리셋 이름 그대로 저장된 파일
+    import json, os
+    with open(os.path.join(tmp_path, "v3 추세추종 (최종안).json"), "w", encoding="utf-8") as f:
+        json.dump(sp, f, ensure_ascii=False)
+    assert pr.load_strategy("v3 추세추종 (최종안)", user=True)["portfolio"]["max_pos"] == 7
+    assert pr.load_strategy("v3 추세추종 (최종안)")["portfolio"]["max_pos"] == 30
+    # 새로 저장하면 이름이 겹치지 않게 바뀐다
+    saved = pr.save_strategy(sp)
+    assert saved == "v3 추세추종 (최종안) (수정본)" and sp["name"] == saved
+    assert pr.load_strategy(saved, user=True)["portfolio"]["max_pos"] == 7
+    # 화면에서: [저장] 항목을 고르고 불러오기
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "2_전략_백테스트.py"), default_timeout=600)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    at.selectbox(key="pick_strategy").set_value("[저장] v3 추세추종 (최종안)").run()
+    [b for b in at.button if b.label == "불러오기"][0].click().run()
+    assert not at.exception and at.session_state["spec"]["portfolio"]["max_pos"] == 7

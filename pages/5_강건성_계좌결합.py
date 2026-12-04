@@ -105,7 +105,7 @@ with tab3:
                 if p == "(현재 편집 중인 전략)":
                     sp = copy.deepcopy(spec)
                 elif p.startswith("[저장] "):
-                    sp = load_strategy(p.replace("[저장] ", ""))
+                    sp = load_strategy(p.replace("[저장] ", ""), user=True)
                 else:
                     sp = BUILTIN[p]()
                 if markets:
