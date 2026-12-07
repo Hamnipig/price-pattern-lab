@@ -1,4 +1,5 @@
 """실전 신호: 선택한 전략을 데이터 마지막 날까지 적용해 다음 거래일 매수·매도 목록을 만든다."""
+import ppl._hotreload as _hr; _hr.refresh()   # 서버가 바뀐 모듈을 못 읽는 경우 대비 (맨 위 유지)
 import copy
 import io
 import re

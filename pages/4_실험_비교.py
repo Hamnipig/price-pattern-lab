@@ -1,3 +1,4 @@
+import ppl._hotreload as _hr; _hr.refresh()   # 서버가 바뀐 모듈을 못 읽는 경우 대비 (맨 위 유지)
 import pandas as pd
 import streamlit as st
 from ppl.ui import init_state, sidebar_dataset, set_spec, equity_chart, fmt_metrics

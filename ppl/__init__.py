@@ -6,3 +6,4 @@ from .engine import backtest
 from .metrics import perf_stats, split_stats, yearly, deflated_sharpe
 
 __version__ = "0.1.0"
+__fresh_import__ = True        # 새 프로세스에서 처음 읽힘 (_hotreload가 불필요한 재로딩을 건너뜀)

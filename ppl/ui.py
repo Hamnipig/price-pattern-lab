@@ -40,7 +40,7 @@ def _free_memory():
     gc.collect()
 
 
-CACHE_SCHEMA = 2          # Dataset·FeatureStore 구조가 바뀌면 올린다 (서버에 남은 예전 캐시 무효화)
+CACHE_SCHEMA = 3          # Dataset·FeatureStore 구조가 바뀌면 올린다 (서버에 남은 예전 캐시 무효화)
 
 
 def _data_signature(data_dir: str, name: str) -> tuple:

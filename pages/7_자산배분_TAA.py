@@ -1,4 +1,5 @@
 """월간 자산배분(TAA): 13612W 상대모멘텀 + VAA Breadth + 시장신호 + 조건부 섹터 결합 + 앙상블 + 위험상한."""
+import ppl._hotreload as _hr; _hr.refresh()   # 서버가 바뀐 모듈을 못 읽는 경우 대비 (맨 위 유지)
 import copy
 import io
 import os
