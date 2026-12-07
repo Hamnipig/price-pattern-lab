@@ -1,6 +1,7 @@
 """실전 신호: 선택한 전략을 데이터 마지막 날까지 적용해 다음 거래일 매수·매도 목록을 만든다."""
 import copy
 import io
+import re
 import pandas as pd
 import streamlit as st
 from ppl.ui import init_state, require_store, strategy_picker, set_spec, _free_memory
@@ -37,8 +38,32 @@ if ss["dataset"] in ("krx_marcap", "kospi_marcap") and c[1].button("🔄 최신 
     st.rerun()
 
 c = st.columns(3)
-acct = c[0].number_input("계좌 금액 (원, 주문 금액·수량 계산용)", 0, 10**13, int(ss.get("live_acct", 100_000_000)), 10_000_000,
-                         format="%d", key="live_acct")
+
+
+def _parse_won(txt) -> int:
+    """'1,000,000,000' · '10억' · '10억 5,000만' · '5000만' 모두 원 단위 정수로."""
+    t = str(txt).replace(",", "").replace(" ", "").replace("원", "")
+    if not t:
+        return 0
+    total, rest = 0.0, t
+    for unit, mult in (("조", 1e12), ("억", 1e8), ("만", 1e4)):
+        if unit in rest:
+            head, rest = rest.split(unit, 1)
+            total += float(re.sub(r"[^\d.]", "", head) or 0) * mult
+    total += float(re.sub(r"[^\d.]", "", rest) or 0)
+    return int(round(total))
+
+
+def _fmt_acct():
+    ss["live_acct_txt"] = f"{_parse_won(ss.get('live_acct_txt', '')):,}"
+
+
+if "live_acct_txt" not in ss:
+    ss["live_acct_txt"] = "1,000,000,000"                  # 기본 10억 원
+c[0].text_input("계좌 금액 (원, 주문 금액·수량 계산용)", key="live_acct_txt", on_change=_fmt_acct,
+                help="숫자만 넣어도 1,000 단위 쉼표가 자동으로 붙습니다. '10억', '5억 5,000만'처럼 써도 됩니다.")
+acct = _parse_won(ss["live_acct_txt"])
+c[0].caption(f"= {acct / 1e8:,.2f}억 원".replace(".00억", "억"))
 c[1].metric("체결 기준", "다음 거래일 " + ("시가" if spec["execution"].get("price", "O") == "O" else "HLC3"))
 c[2].metric("운용 시작일 (모델 보유 계산)", str(spec["period"]["start"]))
 st.caption("모델 보유 종목은 **전략 시작일부터 규칙대로 운용했다고 가정**한 결과입니다. 실제 계좌와 다르면 아래 '내 보유 종목 점검'에 넣어 확인하세요.")
@@ -75,8 +100,13 @@ m[1].metric("매도", f"{sm['n_sell']}종목")
 m[2].metric("추가매수", f"{sm['n_add']}종목")
 m[3].metric("보유 유지", f"{sm['n_hold'] - sm['n_sell']}종목")
 m[4].metric("현재 노출 → 주문 후", f"{sm['gross']:.0%} → {sm['gross_after']:.0%}", help=f"노출 한도 {sm['gross_cap']:.0%}")
-m[5].metric("시장 국면", " · ".join(f"{k} {'ON' if v else 'OFF'}" for k, v in sm["regime"].items()),
-            help="OFF인 시장은 신규 매수를 하지 않습니다 (국면 필터·시장 폭 설정)")
+# 시장 국면: 시장이 여럿이면 값이 잘리므로 시장마다 한 줄씩 표시
+m[5].markdown(
+    "<div style='font-size:0.875rem;line-height:1.6;opacity:0.75'>시장 국면</div>"
+    + "".join(f"<div style='font-size:1.15rem;line-height:1.45;white-space:normal;word-break:keep-all'>"
+              f"{k} <b style='color:{'#1a7f37' if v else '#cf222e'}'>{'ON' if v else 'OFF'}</b></div>"
+              for k, v in sm["regime"].items()),
+    unsafe_allow_html=True, help="OFF인 시장은 신규 매수를 하지 않습니다 (국면 필터·시장 폭 설정)")
 st.caption(f"신호 기준 {sm['asof']} 종가 → 주문 {sm['next_day']}(다음 거래일) {sm['exec_price']} · 진입 후보 {sm['n_cand']}개 중 "
            f"슬롯·한도 안에서 {sm['n_buy']}개 선택")
 
