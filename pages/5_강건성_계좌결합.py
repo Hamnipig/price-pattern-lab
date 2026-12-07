@@ -83,12 +83,12 @@ with tab3:
     st.markdown("여러 전략을 **각자 독립된 계좌**로 운용하고 정해진 주기에만 목표 비중으로 재배분합니다 "
                 "(강의: Quality·Power·Impulse 4:4:2, 연 1회). 한 계좌에 모든 신호를 넣는 '통합'은 노출이 커져 분산 효과가 사라질 수 있습니다.")
     opts = list(BUILTIN) + [f"[저장] {n}" for n in list_user_strategies()] + ["(현재 편집 중인 전략)"]
-    default = [o for o in ("강의 GPT v2 · Quality", "강의 GPT v2 · Power", "강의 GPT v2 · Impulse") if o in opts]
+    default = [o for o in ("Jarvis v2 · Quality", "Jarvis v2 · Power", "Jarvis v2 · Impulse") if o in opts]
     picks = st.multiselect("계좌로 쓸 전략 (2~5개)", opts, default=default, max_selections=5)
     if picks:
         cols = st.columns(len(picks))
         wts = {}
-        dflt = {f"강의 GPT v2 · {k}{sfx}": w for k, w in (("Quality", .4), ("Power", .4), ("Impulse", .2))
+        dflt = {f"Jarvis v2 · {k}{sfx}": w for k, w in (("Quality", .4), ("Power", .4), ("Impulse", .2))
                 for sfx in ("", " + 피라미딩", " + 보완")}
         for col, p in zip(cols, picks):
             wts[p] = col.number_input(f"비중: {p}", 0.0, 1.0, float(dflt.get(p, round(1 / len(picks), 2))), 0.05, key=f"cw.{p}")

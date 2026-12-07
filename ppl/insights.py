@@ -22,7 +22,7 @@ KEY = {
              src="이 대시보드: v3 KOSPI에서 끄면 CAGR −4.0%p, MDD −12.7%p"),
         dict(id="rel_strength", path="gates.rel_strength", level=3, area="② 상대강도(12-1 모멘텀) 상위 N", effect="CAGR·MDD",
              what="최근 1개월을 뺀 12개월 수익률 순위 상위 종목만",
-             why="이미 강한 종목에서만 돌파를 사면 성공률이 높아진다. 강의 GPT v2의 뼈대이며, 끄면 후보가 폭증해 성과와 낙폭이 모두 크게 나빠졌다.",
+             why="이미 강한 종목에서만 돌파를 사면 성공률이 높아진다. Jarvis v2 전략의 뼈대이며, 끄면 후보가 폭증해 성과와 낙폭이 모두 크게 나빠졌다.",
              src="강의 6·7강 Skip-1M 12M Top40/60 · 이 대시보드: Quality에서 끄면 CAGR −32.6%p, MDD −40.4%p"),
         dict(id="abs_trend", path="gates.abs_trend", level=2, area="② 절대추세 3조건", effect="MDD",
              what="MA20>MA40, 두 선 모두 상승",

@@ -107,7 +107,7 @@ def preset_qpi(kind="Quality"):
     청산: 당일 ATR10×3 추적손절(하향 금지) OR 추세 이탈 / 익일 HLC3 체결, 매수 10bp·매도 30bp, 차입 연 4% /
     진입 비중 NAV 대비 고정(Q 24.76%·P 19.57%·I 17.51%), 신규 매수 한도 200%."""
     q = QPI[kind]
-    s = default_spec(f"강의 GPT v2 · {kind}")
+    s = default_spec(f"Jarvis v2 · {kind}")
     s["universe"].update(tv_min_eok=0.0, top_cap=300, top_tv=300, common_only=True, exclude_admin=True,
                          markets=["KOSPI"])          # 강의 연구 표본 = 코스피(상폐 포함). KOSDAQ 포함 시 성과가 크게 낮아짐
     s["regime"]["on"] = False
@@ -130,7 +130,7 @@ def preset_qpi(kind="Quality"):
 def preset_qpi_pyramid(kind="Quality"):
     """7·8강 피라미딩: 보유 10거래일 이상 & 종가 > 직전 10일 고가면 원 진입의 50%를 1회 추가, 기본 진입 ×0.87."""
     s = preset_qpi(kind)
-    s["name"] = f"강의 GPT v2 · {kind} + 피라미딩"
+    s["name"] = f"Jarvis v2 · {kind} + 피라미딩"
     s["sizing"]["scale"] = 0.87
     s["pyramid"].update(on=True, min_days=10, lookback=10, use_high=True, add_frac=0.5, max_adds=1)
     return s
@@ -140,7 +140,7 @@ def preset_qpi_plus(kind="Quality"):
     """보완안(2026-12 검토): 피라미딩은 수익 중일 때만, 총 노출 한도 200% → 150%.
     같은 데이터에서 4:4:2 결합 CAGR 25.4% → 26.0%, MDD −40.3% → −34.8% (2026-03 이란 사태 급락이 최대 낙폭 구간)."""
     s = preset_qpi_pyramid(kind)
-    s["name"] = f"강의 GPT v2 · {kind} + 보완(수익 중 피라미딩·한도 150%)"
+    s["name"] = f"Jarvis v2 · {kind} + 보완(수익 중 피라미딩·한도 150%)"
     s["pyramid"]["require_profit"] = True
     s["portfolio"]["max_gross"] = 1.5
     return s
@@ -152,15 +152,15 @@ BUILTIN = {
     "모델2 (원문)": preset_model2,
     "모델1 (원문 최종 권장안)": preset_model1,
     "역추세 예시 (추세 내 단기 과매도)": preset_mean_reversion,
-    "강의 GPT v2 · Quality": lambda: preset_qpi("Quality"),
-    "강의 GPT v2 · Power": lambda: preset_qpi("Power"),
-    "강의 GPT v2 · Impulse": lambda: preset_qpi("Impulse"),
-    "강의 GPT v2 · Quality + 피라미딩": lambda: preset_qpi_pyramid("Quality"),
-    "강의 GPT v2 · Power + 피라미딩": lambda: preset_qpi_pyramid("Power"),
-    "강의 GPT v2 · Impulse + 피라미딩": lambda: preset_qpi_pyramid("Impulse"),
-    "강의 GPT v2 · Quality + 보완": lambda: preset_qpi_plus("Quality"),
-    "강의 GPT v2 · Power + 보완": lambda: preset_qpi_plus("Power"),
-    "강의 GPT v2 · Impulse + 보완": lambda: preset_qpi_plus("Impulse"),
+    "Jarvis v2 · Quality": lambda: preset_qpi("Quality"),
+    "Jarvis v2 · Power": lambda: preset_qpi("Power"),
+    "Jarvis v2 · Impulse": lambda: preset_qpi("Impulse"),
+    "Jarvis v2 · Quality + 피라미딩": lambda: preset_qpi_pyramid("Quality"),
+    "Jarvis v2 · Power + 피라미딩": lambda: preset_qpi_pyramid("Power"),
+    "Jarvis v2 · Impulse + 피라미딩": lambda: preset_qpi_pyramid("Impulse"),
+    "Jarvis v2 · Quality + 보완": lambda: preset_qpi_plus("Quality"),
+    "Jarvis v2 · Power + 보완": lambda: preset_qpi_plus("Power"),
+    "Jarvis v2 · Impulse + 보완": lambda: preset_qpi_plus("Impulse"),
 }
 
 

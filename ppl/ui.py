@@ -322,7 +322,7 @@ def strategy_editor(spec: dict, markets: list[str]):
             s["atr_target"] = c[0].number_input("목표값 (w = 목표 ÷ ATR/P)", 0.0005, 0.05, float(s["atr_target"]), 0.0005, format="%.4f", key=k("atrt"))
         elif s["method"] == "nav_pct":
             s["nav_pct"] = c[0].number_input("1건당 진입 비중 (NAV 대비)", 0.005, 1.0, float(s.get("nav_pct", 0.04)), 0.0001, format="%.4f", key=k("navp"),
-                                             help="강의 GPT v2: Quality 24.76% · Power 19.57% · Impulse 17.51%")
+                                             help="Jarvis v2 (강의 6·7강 사양): Quality 24.76% · Power 19.57% · Impulse 17.51%")
         else:
             s["w_equal"] = c[0].number_input("종목 비중", 0.005, 0.5, float(s["w_equal"]), 0.005, key=k("weq"))
         if s["method"] != "nav_pct":
