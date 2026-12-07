@@ -94,7 +94,8 @@ if lv["name"] != spec["name"]:
 PCT = {"수익률": "{:.1%}", "비중": "{:.1%}", "목표 비중": "{:.1%}", "한도 내 비중": "{:.1%}", "추가 비중": "{:.1%}",
        "당일 등락률": "{:.1%}", "손절까지": "{:.1%}", "거래대금/20일평균": "{:.1f}배", "평균단가": "{:,.0f}", "종가": "{:,.0f}",
        "진입가": "{:,.0f}", "손절선": "{:,.0f}", "참고 손절선": "{:,.0f}", "거래대금(억)": "{:,.0f}", "시가총액(억)": "{:,.0f}",
-       "매수 금액(원)": "{:,.0f}", "매도 금액(원)": "{:,.0f}", "수량(대략)": "{:,.0f}", "순위 점수": "{:.3f}"}
+       "매수 금액(원)": "{:,.0f}", "매도 금액(원)": "{:,.0f}", "수량(대략)": "{:,.0f}", "순위 점수": "{:.3f}",
+       "시장 대비 60일 초과": "{:+.1%}", "상대강도선 60일 고점 대비": "{:+.1%}", "RSI(2)": "{:.0f}"}
 
 
 def show(df, empty_msg):
@@ -117,8 +118,10 @@ kpi(m[5], "시장 국면", [f"{k} <b style='color:{'#1a7f37' if v else '#cf222e'
 st.caption(f"신호 기준 {sm['asof']} 종가 → 주문 {sm['next_day']}(다음 거래일) {sm['exec_price']} · 진입 후보 {sm['n_cand']}개 중 "
            f"슬롯·한도 안에서 {sm['n_buy']}개 선택")
 
-t1, t2, t3, t4, t5 = st.tabs([f"🟢 매수 ({sm['n_buy']})", f"🔴 매도 ({sm['n_sell']})", f"➕ 추가매수 ({sm['n_add']})",
-                              f"📌 보유 유지 ({sm['n_hold'] - sm['n_sell']})", f"🔎 후보 전체 ({sm['n_cand']})"])
+watch = o.get("watch", pd.DataFrame())
+t1, t2, t3, t4, t5, t6 = st.tabs([f"🟢 매수 ({sm['n_buy']})", f"🔴 매도 ({sm['n_sell']})", f"➕ 추가매수 ({sm['n_add']})",
+                                  f"📌 보유 유지 ({sm['n_hold'] - sm['n_sell']})", f"🔎 후보 전체 ({sm['n_cand']})",
+                                  f"👀 감시 목록 ({len(watch)})"])
 with t1:
     show(o["buys"], "다음 거래일 신규 매수 신호가 없습니다.")
     if len(o["buys"]):
@@ -137,14 +140,20 @@ with t4:
         st.caption("손절선 아래로 종가가 내려가면 다음 날 매도 신호가 납니다. '손절까지'는 종가 대비 손절선까지 거리.")
 with t5:
     show(o["candidates"], "기준일에 진입 조건을 모두 만족한 종목이 없습니다.")
+with t6:
+    show(watch, "관문을 모두 통과하고 진입 사건만 기다리는 종목이 없습니다.")
+    if len(watch):
+        st.caption("유니버스·관문 조건은 모두 통과했지만 **진입 사건(트리거)이 아직 안 난** 종목입니다. 예: 'RS 리더 눌림매수'는 "
+                   "RSI(2)가 기준 아래로 내려오는 날 매수 신호가 납니다. 순위 점수 상위 60개까지 표시.")
 
 # 내려받기
 buf = io.BytesIO()
 with pd.ExcelWriter(buf, engine="openpyxl") as xw:
     pd.DataFrame([{**{k: v for k, v in sm.items() if k != "regime"}, **{f"국면_{k}": v for k, v in sm["regime"].items()},
                    "전략": lv["name"]}]).to_excel(xw, sheet_name="요약", index=False)
-    for sheet, key in (("매수", "buys"), ("매도", "sells"), ("추가매수", "adds"), ("보유", "holds"), ("후보", "candidates")):
-        (o[key] if len(o[key]) else pd.DataFrame({"내용": ["없음"]})).to_excel(xw, sheet_name=sheet, index=False)
+    for sheet, key in (("매수", "buys"), ("매도", "sells"), ("추가매수", "adds"), ("보유", "holds"), ("후보", "candidates"), ("감시", "watch")):
+        v = o.get(key, pd.DataFrame())
+        (v if len(v) else pd.DataFrame({"내용": ["없음"]})).to_excel(xw, sheet_name=sheet, index=False)
 st.download_button("⬇ 주문 목록 엑셀로 받기", buf.getvalue(), f"신호_{lv['name']}_{sm['asof']}.xlsx",
                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 

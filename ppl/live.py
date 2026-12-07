@@ -95,6 +95,21 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
                           "거래대금/20일평균": tvr[cand].values,
                           "상태": ["매수" if t in picked else ("보유 중" if t in held else "슬롯·한도 초과") for t in cand]})
     cands = cands.sort_values("순위 점수", ascending=False).reset_index(drop=True)
+    # 감시 목록: 관문은 모두 통과했고 진입 사건(트리거)만 남은 종목
+    watch = pd.DataFrame()
+    if getattr(sig, "setup", None) is not None:
+        su = sig.setup.iloc[d]
+        wl = [t for t in su[su].index if t not in set(cand) and t not in held]
+        if wl:
+            rsi2 = fs.rsi(2).iloc[d]
+            exr = fs.excess_ret(60).iloc[d]
+            rs = fs.rs_line()
+            rs_off = (rs.iloc[d] / rs.iloc[max(0, d - 59):d + 1].max() - 1)
+            watch = pd.DataFrame({"종목코드": wl, "종목명": [names.get(t, "") for t in wl], "시장": [mkt.get(t, "") for t in wl],
+                                  "순위 점수": sig.rank.iloc[d][wl].values, "종가": C[wl].values, "당일 등락률": R[wl].values,
+                                  "시장 대비 60일 초과": exr[wl].values, "상대강도선 60일 고점 대비": rs_off[wl].values,
+                                  "RSI(2)": rsi2[wl].values, "시가총액(억)": cap[wl].values if cap is not None else np.nan})
+            watch = watch.sort_values("순위 점수", ascending=False).head(60).reset_index(drop=True)
     # 국면
     reg = {}
     for m in sorted(mkt.unique()):
@@ -106,7 +121,7 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
                    gross=L["gross"], gross_cap=L["gross_cap"], gross_after=gross_after, regime=reg,
                    nav=float(res.nav.iloc[-1]), cagr_since_start=None, start=sp["period"]["start"])
     return dict(summary=summary, buys=pd.DataFrame(buys), sells=pd.DataFrame(sells), adds=pd.DataFrame(adds),
-                holds=pd.DataFrame(holds), candidates=cands, res=res, trades=tr)
+                holds=pd.DataFrame(holds), candidates=cands, watch=watch, res=res, trades=tr)
 
 
 def _resolve(fs, key):

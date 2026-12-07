@@ -45,6 +45,14 @@ GATES = {
     "ema_trend": dict(label="EMA 추세", desc="P > EMA n (지연이 짧은 지수이동평균)", params=dict(n=(50, 5, 250, 5))),
     "abs_trend": dict(label="절대추세 3조건 (강의 6·7강)", desc="MA빠름 > MA느림 & MA빠름 전일 대비 상승 & MA느림 전일 대비 상승",
                       params=dict(fast=(20, 5, 60, 5), slow=(40, 10, 120, 5))),
+    "rs_excess": dict(label="시장 대비 초과수익 하한", desc="n일 수익률 − 소속 시장 지수 n일 수익률 > min_ex (국면과 무관하게 시장을 이기는 종목)",
+                      params=dict(n=(60, 20, 252, 5), min_ex=(0.20, -0.2, 2.0, 0.05))),
+    "rs_line_high": dict(label="상대강도선 신고가 근접", desc="(종가 ÷ 시장 지수)가 n일 최고치의 (1 − tol) 이상 — 시장보다 강한 상태가 지금도 유지",
+                         params=dict(n=(60, 20, 252, 5), tol=(0.05, 0.0, 0.3, 0.01))),
+    "smooth_trend": dict(label="꾸준한 상승 (정보 연속성)", desc="Da·Gurun·Warachka(2014) ID ≤ max_id — 하루 급등보다 작은 상승이 쌓인 추세",
+                         params=dict(n=(60, 20, 252, 5), max_id=(0.0, -0.5, 0.5, 0.05))),
+    "max_runup": dict(label="단기 과열 제외", desc="최근 n일 수익률 ≤ max_ret — 며칠 새 급등한 종목은 단기 반전 위험으로 제외",
+                      params=dict(n=(5, 2, 20, 1), max_ret=(0.25, 0.05, 1.0, 0.05))),
     "day_return_band": dict(label="신호일 상승률 구간 (Quality·Power·Impulse 분류)",
                             desc="lo < R ≤ hi (lo_incl·hi_incl로 경계 포함 여부). 예: Quality R ≤ 5%, Power 5% < R < 10%, Impulse R ≥ 10%",
                             params=dict(lo=(-1.0, -1.0, 0.3, 0.01), hi=(0.05, 0.0, 10.0, 0.01), lo_incl=(False,), hi_incl=(True,))),
@@ -78,6 +86,8 @@ RANK_FACTORS = {
     "liquidity": dict(label="유동성 (20일 평균 거래대금)", n=20),
     "m1_score": dict(label="모델1 이진 점수", n=0),
     "mom_skip": dict(label="12-1 모멘텀 (최근 1개월 제외)", n=252),
+    "rs_excess": dict(label="시장 대비 초과수익 (n일)", n=60),
+    "fip": dict(label="추세 연속성 (−ID, n일)", n=60),
 }
 
 EXITS = {
@@ -94,6 +104,8 @@ EXITS = {
     "m1_score_below": dict(label="모델1 점수 하락", desc="모델1 점수 < th", params=dict(th=(5, 1, 9, 1))),
     "trend_break": dict(label="추세 이탈 (절대추세 3조건 미충족)", desc="MA빠름>MA느림·두 선 상승 중 하나라도 깨지면 청산 (강의 6·7강)",
                         params=dict(fast=(20, 5, 60, 5), slow=(40, 10, 120, 5))),
+    "rs_break": dict(label="상대강도선 이탈", desc="(종가 ÷ 시장 지수)가 n일 이동평균 아래로 — 시장보다 약해지기 시작하면 청산",
+                     params=dict(n=(20, 5, 60, 5))),
 }
 
 MARKETS = ("KOSPI", "KOSDAQ")
@@ -218,6 +230,7 @@ class Signals:
     base: pd.DataFrame
     exposure: pd.DataFrame | None = None      # 날짜 × 시장, 0~1 (시장 폭 '노출 조절' 모드)
     breadth: pd.DataFrame | None = None       # 날짜 × 시장, 시장 폭 값(%)
+    setup: pd.DataFrame | None = None         # 유니버스·관문은 통과, 트리거(진입 사건)만 남은 상태 (감시 목록용)
 
 
 def _gate(fs: FeatureStore, k, p, base):
@@ -249,6 +262,15 @@ def _gate(fs: FeatureStore, k, p, base):
         return C > fs.ema(int(p["n"]))
     if k == "abs_trend":
         return abs_trend(fs, int(p["fast"]), int(p["slow"]))
+    if k == "rs_excess":
+        return fs.excess_ret(int(p["n"])) > p["min_ex"]
+    if k == "rs_line_high":
+        rs = fs.rs_line()
+        return rs >= (1 - p["tol"]) * rs.rolling(int(p["n"]), min_periods=int(p["n"])).max()
+    if k == "smooth_trend":
+        return fs.info_discreteness(int(p["n"])) <= p["max_id"]
+    if k == "max_runup":
+        return fs.mom(int(p["n"])) <= p["max_ret"]
     if k == "day_return_band":
         R = fs.R
         lo_ok = (R >= p["lo"]) if p.get("lo_incl") else (R > p["lo"])
@@ -270,6 +292,9 @@ def state_exit_parts(fs: FeatureStore, spec):
         out.append(("MA−k·ATR 이탈", C < fs.ma(int(ex["ma_atr_band"]["n"])) - ex["ma_atr_band"]["k"] * fs.atr(20)))
     if ex["m1_score_below"]["on"]:
         out.append(("모델1 점수 하락", m1_score(fs) < ex["m1_score_below"]["th"]))
+    if ex.get("rs_break", {}).get("on"):
+        n = int(ex["rs_break"]["n"]); rs = fs.rs_line()
+        out.append((f"상대강도선 MA{n} 이탈", rs < rs.rolling(n, min_periods=n).mean()))
     if ex.get("trend_break", {}).get("on"):
         t = ex["trend_break"]
         out.append((f"추세 이탈(MA{int(t['fast'])}/{int(t['slow'])})", ~abs_trend(fs, int(t["fast"]), int(t["slow"]))))
@@ -346,6 +371,10 @@ def _factor(fs: FeatureStore, k, n):
         return m1_score(fs)
     if k == "mom_skip":
         return fs.mom_skip(int(n), 21)
+    if k == "rs_excess":
+        return fs.excess_ret(int(n))
+    if k == "fip":
+        return -fs.info_discreteness(int(n))
     raise KeyError(k)
 
 
@@ -445,6 +474,7 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
         if b.get("on"):
             gate_all &= _gate(fs, k, b, base).fillna(False)
     entry = pd.DataFrame(False, index=C.index, columns=C.columns)
+    setup = pd.DataFrame(False, index=C.index, columns=C.columns)
     for m in MARKETS:
         mcols = fs.market.index[fs.market == m]
         if len(mcols) == 0:
@@ -455,6 +485,7 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
                 g &= _gate(fs, k, b, base)[mcols].fillna(False)
         trig = _trigger(fs, spec["trigger"][m])[mcols].fillna(False)
         entry[mcols] = g & trig
+        setup[mcols] = g
     entry &= base
     # 순위
     w = {k: v for k, v in spec["rank"]["weights"].items() if v}
@@ -477,4 +508,4 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
         if spec["breadth"]["mode"] != "scale":
             expo = None
     return Signals(entry=entry.fillna(False).astype(bool), rank=rank, state_exit=st.fillna(False),
-                   regime=regime, base=base, exposure=expo, breadth=brv)
+                   regime=regime, base=base, exposure=expo, breadth=brv, setup=(setup & base).fillna(False))

@@ -98,3 +98,25 @@ def test_spac_name_rule():
     assert not pat.search("아인스팩씨엔에스") and not pat.search("아스팩오일")
     for n in ("하나머스트스팩", "엔에이치스팩10호", "IBKS제23호스팩", "DB금융스팩12호"):
         assert pat.search(n)
+
+
+def test_rs_blocks_and_watchlist(fs):
+    from ppl.presets import preset_rs_dip
+    from ppl.live import live_orders
+    s = preset_rs_dip()
+    s["universe"].update(top_cap=0, tv_min_eok=0.0)
+    s["gates"]["ALL"]["rs_excess"]["min_ex"] = -1.0
+    sig = build_signals(fs, s)
+    assert sig.setup is not None and (sig.entry <= sig.setup).all().all()        # 진입은 항상 '관문 통과' 안에서
+    ex = fs.excess_ret(60)
+    I = fs.mkt_index_panel()
+    c = fs.C.columns[0]
+    d = 300
+    manual = (fs.C[c].iloc[d] / fs.C[c].iloc[d - 60] - 1) - (I[c].iloc[d] / I[c].iloc[d - 60] - 1)
+    assert abs(ex[c].iloc[d] - manual) < 1e-9
+    fip = fs.info_discreteness(20)
+    assert fip.abs().max().max() <= 1.0 + 1e-9
+    o = live_orders(fs, s, account=1e9)
+    assert "watch" in o
+    r, t = backtest(fs, sig, s)
+    assert len(t) > 0

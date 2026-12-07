@@ -36,6 +36,43 @@ class FeatureStore:
             self._c[key] = v
         return self._c[key]
 
+    # --- 시장 대비 (상대강도) ---
+    def mkt_index_panel(self):
+        """종목별 '그날 소속 시장' 지수 (시점별 MKT가 있으면 그 날짜 기준, 없으면 현재 시장)."""
+        def f():
+            C = self.C
+            k = self.ds.index_for("KOSPI").reindex(C.index).values[:, None]
+            q = self.ds.index_for("KOSDAQ").reindex(C.index).values[:, None]
+            M = getattr(self.ds, "MKT", None)
+            if M is not None:
+                Mm = M.reindex(index=C.index, columns=C.columns).ffill().bfill()
+                isq = (Mm == 2).values | (Mm.isna().values & self.is_kosdaq.values)
+            else:
+                isq = self.is_kosdaq.values
+            return pd.DataFrame(np.where(isq, q, k), index=C.index, columns=C.columns)
+        return self._get("mktidx", f)
+
+    def rs_line(self):
+        """상대강도선 = 종가 ÷ 소속 시장 지수."""
+        return self._get("rsline", lambda: self.C / self.mkt_index_panel())
+
+    def excess_ret(self, n):
+        """n일 수익률 − 같은 기간 소속 시장 지수 수익률."""
+        def f():
+            I = self.mkt_index_panel()
+            return (self.C / self.C.shift(n) - 1) - (I / I.shift(n) - 1)
+        return self._get(("exret", n), f)
+
+    def info_discreteness(self, n):
+        """Da·Gurun·Warachka(2014) 정보 불연속성 ID = sign(n일 수익률) × (하락일 비율 − 상승일 비율).
+        음수일수록 '작은 상승이 꾸준히 쌓인' 연속형 추세."""
+        def f():
+            r = self.C.pct_change(fill_method=None)
+            pos = (r > 0).astype(float).rolling(n, min_periods=n).mean()
+            neg = (r < 0).astype(float).rolling(n, min_periods=n).mean()
+            return np.sign(self.C / self.C.shift(n) - 1) * (neg - pos)
+        return self._get(("fip", n), f)
+
     # --- 가격 ---
     def ma(self, n):
         return self._get(("ma", n), lambda: self.C.rolling(n, min_periods=n).mean())

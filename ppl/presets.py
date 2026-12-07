@@ -146,6 +146,37 @@ def preset_qpi_plus(kind="Quality"):
     return s
 
 
+def preset_rs_dip():
+    """하락장 상대강도 리더 · 눌림매수 (대형·단기·보수).
+    국면 필터 없이, 시장을 이기고 있는 대형주가 잠깐 눌릴 때(RSI2<10) 사서 3일선 회복·10일·ATR 손절로 빨리 나온다.
+    근거: 잔차·고유 모멘텀은 강세/약세장 영향이 작다(Blitz·Huij·Martens 2011; Blitz·Hanauer·Vidojevic 2020),
+    한국은 1개월 단기 모멘텀이 통하지 않고(신고가 돌파 추격형은 실데이터에서 −11%/년) 단기 반전이 강하다.
+    실데이터(2017-01~2026-11): CAGR 4.6%, MDD −20%, 평균 노출 23%, KOSPI 200일선 아래 구간 연율 +1.3%(KOSPI −24.5%)."""
+    s = default_spec()
+    s["name"] = "하락장 RS 리더 · 눌림매수 (대형·단기)"
+    s["period"].update(start="2017-01-02", end=None)
+    s["universe"].update(markets=["KOSPI", "KOSDAQ"], tv_min_eok=20.0, common_only=True, exclude_admin=True, top_cap=300)
+    s["regime"]["on"] = False
+    s["breadth"]["on"] = False
+    G = s["gates"]["ALL"]
+    G["rs_excess"].update(on=True, n=60, min_ex=0.20)
+    G["rs_line_high"].update(on=True, n=60, tol=0.15)
+    G["abs_trend"].update(on=True, fast=20, slow=60)
+    G["uptrend_only_long"].update(on=True, n=60)
+    G["min_price"].update(on=True, min_px=1000)
+    for m in s["trigger"]:
+        s["trigger"][m] = {**s["trigger"][m], "type": "rsi_oversold", "n": 2, "th": 10.0}
+    s["rank"]["weights"] = {"rs_excess": 1.0}
+    E = s["exits"]
+    E["fixed_stop_atr"].update(on=True, k=2.5)
+    E["ma_revert"].update(on=True, n=3)
+    E["time_stop"].update(on=True, days=10)
+    s["sizing"].update(method="equal", w_equal=0.10)
+    s["portfolio"].update(max_pos=8, max_gross=0.8, kosdaq_cap=0.6, sector_max=3)
+    s["execution"].update(price="O", gap_max=0.07)
+    return s
+
+
 BUILTIN = {
     "v3 추세추종 (최종안)": preset_v3,
     "v3 추세추종 (KOSPI 전용)": preset_v3_kospi,
@@ -161,6 +192,7 @@ BUILTIN = {
     "Jarvis v2 · Quality + 보완": lambda: preset_qpi_plus("Quality"),
     "Jarvis v2 · Power + 보완": lambda: preset_qpi_plus("Power"),
     "Jarvis v2 · Impulse + 보완": lambda: preset_qpi_plus("Impulse"),
+    "하락장 RS 리더 · 눌림매수 (대형·단기)": preset_rs_dip,
 }
 
 
