@@ -40,13 +40,13 @@ if ss["dataset"] in ("krx_marcap", "kospi_marcap") and c[1].button("🔄 최신 
 c = st.columns(3)
 
 
-def kpi(col, label, value, help=None):
+def kpi(col, label, value, help=None, size="1.5rem"):
     """st.metric은 칸이 좁으면 값 뒤를 '…'로 자르므로, 줄바꿈되는 지표 카드로 대신 표시."""
     lines = value if isinstance(value, (list, tuple)) else [value]
     col.markdown(
         f"<div style='font-size:0.875rem;line-height:1.5;opacity:0.75;word-break:keep-all'>{label}</div>"
-        + "".join(f"<div style='font-size:1.5rem;line-height:1.3;white-space:normal;word-break:keep-all;"
-                  f"overflow-wrap:anywhere'>{v}</div>" for v in lines),
+        + "".join(f"<div style='font-size:{size};line-height:1.3;white-space:normal;word-break:keep-all'>{v}</div>"
+                  for v in lines),
         unsafe_allow_html=True, help=help)
 
 
@@ -113,7 +113,7 @@ kpi(m[4], "현재 노출 → 주문 후", f"{sm['gross']:.0%} → {sm['gross_aft
 # 시장 국면: 시장이 여럿이면 시장마다 한 줄씩
 kpi(m[5], "시장 국면", [f"{k} <b style='color:{'#1a7f37' if v else '#cf222e'}'>{'ON' if v else 'OFF'}</b>"
                         for k, v in sm["regime"].items()],
-    help="OFF인 시장은 신규 매수를 하지 않습니다 (국면 필터·시장 폭 설정)")
+    help="OFF인 시장은 신규 매수를 하지 않습니다 (국면 필터·시장 폭 설정)", size="1.15rem")
 st.caption(f"신호 기준 {sm['asof']} 종가 → 주문 {sm['next_day']}(다음 거래일) {sm['exec_price']} · 진입 후보 {sm['n_cand']}개 중 "
            f"슬롯·한도 안에서 {sm['n_buy']}개 선택")
 
