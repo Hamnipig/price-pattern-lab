@@ -70,3 +70,16 @@ def test_expected_days_before_8am():
     assert _expected_days(pd.Timestamp("2026-12-04"), now) == []
     now = pd.Timestamp("2026-12-08 10:00")
     assert _expected_days(pd.Timestamp("2026-12-04"), now) == [pd.Timestamp("2026-12-07")]
+
+
+def test_duplicate_extra_rows_are_tolerated(tmp_path):
+    ds = make_sample_dataset(n_kospi=10, n_kosdaq=0, start="2024-01-02", end="2024-03-29")
+    ds.name = "krx_marcap"
+    save_dataset(ds, str(tmp_path))
+    last = ds.C.index[-1]
+    nxt = pd.bdate_range(last + pd.Timedelta(days=1), periods=1)[0]
+    c0 = [c for c in ds.C.columns if np.isfinite(ds.C.iloc[-1][c])][0]
+    row = dict(date=nxt, code=c0, C=1.0, O=1.0, H=1.0, L=1.0, TV=1.0, CAP=1.0, MKT=1.0, admin=False, R=0.0, name="x")
+    pd.DataFrame([row, row]).to_parquet(tmp_path / "krx_marcap" / "_krx_extra.parquet")     # 동시 실행으로 생긴 중복
+    ds2 = load_dataset("krx_marcap", str(tmp_path))
+    assert ds2.C.index[-1] == nxt and ds2.C.loc[nxt, c0] == 1.0

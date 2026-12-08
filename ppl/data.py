@@ -125,7 +125,7 @@ def load_dataset(name: str, data_dir: str = DATA_DIR) -> Dataset:
     X = _rp(f"{p}/_krx_extra.parquet")                # KRX OPEN API 임시 행 (긴 형식) → 패널 끝에 붙인다
     if X is not None and len(X):
         X["date"] = pd.to_datetime(X["date"])
-        X = X[X["date"] > C.index.max()]
+        X = X[X["date"] > C.index.max()].drop_duplicates(["date", "code"], keep="last")
         if len(X):
             C = pd.concat([C, X.pivot(index="date", columns="code", values="C")])
     else:

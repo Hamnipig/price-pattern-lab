@@ -114,13 +114,24 @@ def _last_row(path):
 
 
 def append_days(data_dir, name="krx_marcap", key=None, fetch=fetch_day, now=None, log=print, max_days=10) -> list[str]:
-    """데이터셋 끝 이후의 거래일을 KRX OPEN API로 덧붙인다. 덧붙인 날짜 목록을 반환."""
+    """데이터셋 끝 이후의 거래일을 KRX OPEN API로 덧붙인다. 덧붙인 날짜 목록을 반환.
+    여러 세션이 동시에 불러도 한 번만 돌도록 파일 잠금을 건다."""
     key = key or get_key()
     if not key:
         return []
     p = os.path.join(data_dir, name)
     if not os.path.isfile(os.path.join(p, "C.parquet")):
         return []
+    import fcntl
+    with open(os.path.join(p, "_krx_api.lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            return _append_days_locked(p, name, key, fetch, now, log, max_days)
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def _append_days_locked(p, name, key, fetch, now, log, max_days):
     rp = lambda k: pd.read_parquet(os.path.join(p, f"{k}.parquet")) if os.path.isfile(os.path.join(p, f"{k}.parquet")) else None
     last_day, C_last = _last_row(os.path.join(p, "C.parquet"))
     xp0 = os.path.join(p, EXTRA_FILE)
@@ -164,7 +175,11 @@ def append_days(data_dir, name="krx_marcap", key=None, fetch=fetch_day, now=None
                                   "name": day["name"].values}))
         lastC = adjC.combine_first(lastC)
     ext = pd.concat(([old] if old is not None else []) + recs, ignore_index=True)
-    ext.to_parquet(xp)
+    ext["date"] = pd.to_datetime(ext["date"])
+    ext = ext.drop_duplicates(["date", "code"], keep="last").sort_values(["date", "code"]).reset_index(drop=True)
+    tmp = xp + ".tmp"
+    ext.to_parquet(tmp)
+    os.replace(tmp, xp)                                   # 쓰는 도중 다른 세션이 반쯤 쓴 파일을 읽지 않도록
     # 대용 지수: 전일 시가총액 가중 일간 수익률 (build_dataset과 같은 정의)
     index = rp("index"); index.index = pd.to_datetime(index.index)
     cap_prev = _last_row(os.path.join(p, "CAP.parquet"))[1] if os.path.isfile(os.path.join(p, "CAP.parquet")) else None
@@ -178,7 +193,8 @@ def append_days(data_dir, name="krx_marcap", key=None, fetch=fetch_day, now=None
             w_ = cap_prev.reindex(r_.index) if cap_prev is not None else pd.Series(1.0, index=r_.index)
             w_ = w_.where(w_ > 0).dropna(); r_ = r_.reindex(w_.index)
             rets[m] = float((w_ * r_).sum() / w_.sum()) if len(w_) and w_.sum() > 0 else 0.0
-        last_ix = index.iloc[-1]
+        before = index[index.index < d]
+        last_ix = before.iloc[-1]                          # 같은 날을 다시 써도 수익률이 두 번 곱해지지 않게 그 전날 기준
         new_ix = {c: last_ix[c] * (1 + rets.get(c, rets.get("KOSPI", 0.0))) for c in index.columns if c != "BENCH"}
         if "BENCH" in index.columns:
             new_ix["BENCH"] = last_ix["BENCH"] * (1 + rets.get("KOSPI", 0.0))
