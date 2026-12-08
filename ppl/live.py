@@ -73,6 +73,8 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
     k_tr = sp["exits"]["trailing_atr"]["k"] if sp["exits"]["trailing_atr"]["on"] else None
     atr = fs.atr(int(sp["exits"]["trailing_atr"]["atr_n"])).iloc[d] if k_tr else None
     gross_after = L["gross"] - sum(p["weight"] for p in L["positions"] if p["sell"]) + sum(a["추가 비중"] for a in adds)
+    ba = fs.bottom_alert()
+    ba_rec = fs.bottom_alert_recent(60).iloc[d]
     buys = []
     for j, b in enumerate(L["buys"], 1):
         t, w = b["ticker"], b["weight"]
@@ -84,7 +86,7 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
                      "한도 내 비중": fill, "종가": C[t], "당일 등락률": R[t], "거래대금(억)": fs.TV.iloc[d][t],
                      "거래대금/20일평균": tvr[t], "시가총액(억)": cap[t] if cap is not None else np.nan,
                      "참고 손절선": C[t] - k_tr * atr[t] if k_tr else np.nan, "순위 점수": b["score"],
-                     "매수 금액(원)": amt, "수량(대략)": q})
+                     "매수 금액(원)": amt, "수량(대략)": q, "⚠ 60일 내 바닥 알림": bool(ba_rec.get(t, False))})
     # 후보 전체 (슬롯·한도로 못 산 것 포함)
     ent = (sig.entry & sig.regime).iloc[d]
     cand = ent[ent].index
@@ -92,9 +94,31 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
     held = {p["ticker"] for p in L["positions"]}
     cands = pd.DataFrame({"종목코드": cand, "종목명": [names.get(t, "") for t in cand], "시장": [mkt.get(t, "") for t in cand],
                           "순위 점수": sig.rank.iloc[d][cand].values, "종가": C[cand].values, "당일 등락률": R[cand].values,
-                          "거래대금/20일평균": tvr[cand].values,
+                          "거래대금/20일평균": tvr[cand].values, "⚠ 60일 내 바닥 알림": ba_rec[cand].values,
                           "상태": ["매수" if t in picked else ("보유 중" if t in held else "슬롯·한도 초과") for t in cand]})
     cands = cands.sort_values("순위 점수", ascending=False).reset_index(drop=True)
+    # 바닥 반등 알림 (검토 대상): 최근 5거래일 안에 새로 뜬 알림, 전략 유니버스와 무관하게 거래대금 10억+ 보통주
+    lo = max(0, d - 4)
+    win = ba.iloc[lo:d + 1]
+    ic = fs.is_common
+    elig = (fs.tvma(20).iloc[d] >= 10) & (ic.iloc[d] if isinstance(ic, pd.DataFrame) else ic) & (C >= 1000)
+    if fs.ds.admin is not None:
+        elig &= ~fs.ds.admin.iloc[d].fillna(False).astype(bool)
+    hit = [t for t in win.columns[(win > 0).any().values] if elig.get(t, False)]
+    alerts = pd.DataFrame()
+    if hit:
+        last_day = {t: win[t][win[t] > 0].index[-1] for t in hit}
+        kind = {t: int(win[t][win[t] > 0].iloc[-1]) for t in hit}
+        hi252 = fs.ds.H.iloc[max(0, d - 251):d + 1].max()
+        alerts = pd.DataFrame({"종목코드": hit, "종목명": [names.get(t, "") for t in hit], "시장": [mkt.get(t, "") for t in hit],
+                               "알림": ["급락 뒤 급반등" if kind[t] == 1 else "50일선 회복" for t in hit],
+                               "알림일": [last_day[t].date() for t in hit], "종가": C[hit].values,
+                               "52주 고점 대비": (C[hit] / hi252[hit] - 1).values,
+                               "5일 수익률": (C[hit] / fs.C.iloc[max(0, d - 5)][hit] - 1).values,
+                               "시장 대비 5일 초과": fs.excess_ret(5).iloc[d][hit].values,
+                               "거래대금/20일평균": tvr[hit].values,
+                               "시가총액(억)": cap[hit].values if cap is not None else np.nan})
+        alerts = alerts.sort_values(["알림일", "시가총액(억)"], ascending=[False, False]).reset_index(drop=True)
     # 감시 목록: 관문은 모두 통과했고 진입 사건(트리거)만 남은 종목
     watch = pd.DataFrame()
     if getattr(sig, "setup", None) is not None:
@@ -121,7 +145,7 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
                    gross=L["gross"], gross_cap=L["gross_cap"], gross_after=gross_after, regime=reg,
                    nav=float(res.nav.iloc[-1]), cagr_since_start=None, start=sp["period"]["start"])
     return dict(summary=summary, buys=pd.DataFrame(buys), sells=pd.DataFrame(sells), adds=pd.DataFrame(adds),
-                holds=pd.DataFrame(holds), candidates=cands, watch=watch, res=res, trades=tr)
+                holds=pd.DataFrame(holds), candidates=cands, watch=watch, alerts=alerts, res=res, trades=tr)
 
 
 def _resolve(fs, key):

@@ -73,6 +73,31 @@ class FeatureStore:
             return np.sign(self.C / self.C.shift(n) - 1) * (neg - pos)
         return self._get(("fip", n), f)
 
+    def bottom_alert(self):
+        """바닥 반등 알림 (2026-12 검토용). 1=급락 뒤 거래량 동반 급반등, 2=크게 밀린 뒤 50일선 회복, 0=없음.
+        실데이터 점검: 알림 종목은 이후 60일 수익률 중앙값이 낮고 −20% 손실 확률이 높다 → 매수 신호가 아니라 '재료 확인' 목록."""
+        def f():
+            f32 = lambda x: x.astype("float32", copy=False)
+            C = f32(self.C)
+            dd = C / f32(self.ds.H).rolling(252, min_periods=200).max() - 1
+            TV = f32(self.ds.TV)
+            tvr = TV.rolling(5).mean() / TV.rolling(60).mean()
+            del TV
+            vol_ok = (tvr >= 1.5).values
+            del tvr
+            s1 = ((dd <= -0.40) & (C / f32(self.ds.L).rolling(20).min() - 1 >= 0.20) & (C / C.shift(5) - 1 >= 0.15)).values & vol_ok
+            ma50 = C.rolling(50).mean()
+            gap = C / ma50 - 1
+            s2 = ((dd <= -0.30) & (C > ma50) & (C.shift(1) <= ma50.shift(1)) & (gap.rolling(20).min().shift(1) <= -0.20)).values & vol_ok
+            del dd, ma50, gap
+            return pd.DataFrame(np.where(s1, 1, np.where(s2, 2, 0)).astype("int8"), index=C.index, columns=C.columns)
+        return self._get("bottom_alert", f)
+
+    def bottom_alert_recent(self, n=60):
+        """최근 n거래일 안에 바닥 반등 알림이 있었는지."""
+        return self._get(("bottom_alert_recent", n),
+                         lambda: (self.bottom_alert() > 0).astype("float32").rolling(n, min_periods=1).max().fillna(0) > 0)
+
     # --- 가격 ---
     def ma(self, n):
         return self._get(("ma", n), lambda: self.C.rolling(n, min_periods=n).mean())

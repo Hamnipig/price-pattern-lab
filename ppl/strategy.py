@@ -51,6 +51,10 @@ GATES = {
                          params=dict(n=(60, 20, 252, 5), tol=(0.05, 0.0, 0.3, 0.01))),
     "smooth_trend": dict(label="꾸준한 상승 (정보 연속성)", desc="Da·Gurun·Warachka(2014) ID ≤ max_id — 하루 급등보다 작은 상승이 쌓인 추세",
                          params=dict(n=(60, 20, 252, 5), max_id=(0.0, -0.5, 0.5, 0.05))),
+    "no_bottom_alert": dict(label="최근 바닥 반등 알림 종목 제외",
+                            desc="최근 n일 안에 '급락 뒤 급반등'·'깊은 이격 뒤 50일선 회복' 알림이 있었던 종목은 신규 진입 안 함 "
+                                 "(알림 종목은 추세 확인 신호가 나도 60일 성과가 나빴음)",
+                            params=dict(n=(60, 10, 250, 10))),
     "max_runup": dict(label="단기 과열 제외", desc="최근 n일 수익률 ≤ max_ret — 며칠 새 급등한 종목은 단기 반전 위험으로 제외",
                       params=dict(n=(5, 2, 20, 1), max_ret=(0.25, 0.05, 1.0, 0.05))),
     "day_return_band": dict(label="신호일 상승률 구간 (Quality·Power·Impulse 분류)",
@@ -269,6 +273,8 @@ def _gate(fs: FeatureStore, k, p, base):
         return rs >= (1 - p["tol"]) * rs.rolling(int(p["n"]), min_periods=int(p["n"])).max()
     if k == "smooth_trend":
         return fs.info_discreteness(int(p["n"])) <= p["max_id"]
+    if k == "no_bottom_alert":
+        return ~fs.bottom_alert_recent(int(p["n"]))
     if k == "max_runup":
         return fs.mom(int(p["n"])) <= p["max_ret"]
     if k == "day_return_band":
