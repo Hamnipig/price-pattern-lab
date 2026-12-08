@@ -1,6 +1,6 @@
 """Streamlit 공용 위젯·상태 관리."""
 from __future__ import annotations
-import copy, os
+import copy, os, time
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -38,6 +38,33 @@ def _free_memory():
     st.cache_resource.clear()
     st.cache_data.clear()
     gc.collect()
+
+
+def _auto_krx_api(data_dir, name):
+    """KRX OPEN API 인증키가 있으면, marcap에 아직 없는 최근 거래일을 한 시간에 한 번 확인해 덧붙인다."""
+    if name not in ("krx_marcap", "kospi_marcap") or os.environ.get("PPL_AUTO_MARCAP", "1") == "0":
+        return
+    from .krx_api import get_key, append_days, _expected_days
+    if not get_key():
+        return
+    p = os.path.join(data_dir, name)
+    mark = os.path.join(p, "_krx_api_checked")
+    try:
+        if os.path.exists(mark) and time.time() - os.path.getmtime(mark) < 3600:
+            return
+        C_last = pd.read_parquet(os.path.join(p, "index.parquet")).index.max()
+        if not _expected_days(pd.Timestamp(C_last)):
+            open(mark, "w").close()
+            return
+        _free_memory()
+        with st.spinner("KRX OPEN API로 최근 거래일 자료를 확인하는 중…"):
+            got = append_days(data_dir, name, log=lambda *a: None)
+        open(mark, "w").close()
+        if got:
+            st.toast(f"KRX OPEN API로 {', '.join(got)} 자료를 채웠습니다 (marcap 반영 전 임시 자료).")
+    except Exception as e:
+        open(mark, "w").close()
+        st.warning(f"KRX OPEN API 확인 실패({type(e).__name__}): {e}")
 
 
 CACHE_SCHEMA = 3          # Dataset·FeatureStore 구조가 바뀌면 올린다 (서버에 남은 예전 캐시 무효화)
@@ -121,6 +148,7 @@ def sidebar_dataset():
             real = [n for n in names if n != "sample"]
             ss["dataset"] = "krx_marcap" if "krx_marcap" in names else (real or names)[0]
         ss["dataset"] = st.selectbox("사용할 데이터셋", names, index=names.index(ss["dataset"]))
+        _auto_krx_api(ss["data_dir"], ss["dataset"])
         if ss["dataset"] == "sample":
             st.error("⚠️ 합성 샘플 데이터입니다 (가상 종목 180개, 실제 시장 아님). 결과를 투자 판단에 쓰지 마세요. "
                      "'데이터' 페이지에서 marcap 데이터셋을 만들고 위에서 krx_marcap을 고르세요.")

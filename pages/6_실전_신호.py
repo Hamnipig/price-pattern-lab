@@ -2,6 +2,7 @@
 import ppl._hotreload as _hr; _hr.refresh()   # 서버가 바뀐 모듈을 못 읽는 경우 대비 (맨 위 유지)
 import copy
 import io
+import os
 import re
 import pandas as pd
 import streamlit as st
@@ -25,8 +26,14 @@ today = pd.Timestamp.now(tz="Asia/Seoul").tz_localize(None).normalize()
 lag = len(pd.bdate_range(last + pd.Timedelta(days=1), today - pd.Timedelta(days=1)))   # 빠진 평일 수 (오늘 제외)
 c = st.columns([3, 1])
 c[0].markdown(f"**데이터 기준일: {last.date()}** (오늘 {today.date()}) · 데이터셋 `{ss['dataset']}` · 전략 **{spec['name']}**")
+from ppl.krx_api import get_key, provisional_dates
+prov = provisional_dates(os.path.join(ss["data_dir"], ss["dataset"]))
+if prov:
+    c[0].info(f"{', '.join(prov)} 자료는 **KRX OPEN API 임시 자료**입니다 (marcap에 올라오면 그 값으로 바뀝니다).")
 if lag > 0:
-    c[0].warning(f"기준일 이후 평일 {lag}일 치 자료가 없습니다. 공개 데이터(marcap)는 보통 하루 이틀 늦게 올라옵니다. "
+    hint = ("KRX OPEN API는 전날 자료를 보통 다음 날 오전 8시께 올립니다." if get_key() else
+            "'데이터' 페이지에서 KRX OPEN API 인증키를 넣으면 전날 자료를 다음 날 아침에 채울 수 있습니다.")
+    c[0].warning(f"기준일 이후 평일 {lag}일 치 자료가 없습니다. 공개 데이터(marcap)는 보통 하루 이틀 늦게 올라옵니다. {hint} "
                  "신호는 기준일 종가 기준이므로, 그 사이 시세 변화는 직접 확인하세요.")
 if ss["dataset"] in ("krx_marcap", "kospi_marcap") and c[1].button("🔄 최신 데이터 받기", width="stretch",
                                                                   help="marcap 올해 파일을 다시 받아 데이터셋을 새로 만듭니다 (1~2분)"):

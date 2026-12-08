@@ -98,6 +98,42 @@ st.caption("웹(Streamlit Cloud)은 12시간 접속이 없으면 잠들고 저�
            "지수는 시가총액 가중 대용지수(가격지수, 배당 미포함)라 벤치마크 수익률이 TR 지수보다 낮게 나옵니다.")
 
 st.divider()
+st.subheader("KRX OPEN API로 최근 거래일 채우기 (공식·무료)")
+from ppl.krx_api import get_key, append_days, provisional_dates
+_k = get_key()
+_prov = provisional_dates(os.path.join(st.session_state["data_dir"], "krx_marcap"))
+st.markdown(
+    "marcap은 보통 하루 이틀 늦게 올라옵니다. 한국거래소 **KRX OPEN API**(무료 인증키)는 전날 전 종목 시세(시가·고가·저가·종가·"
+    "거래대금·시가총액)를 **다음 날 오전 8시께** 제공하므로, marcap에 아직 없는 날을 임시로 채울 수 있습니다. "
+    "임시로 채운 날은 나중에 marcap으로 갱신하면 marcap 값으로 바뀝니다.\n\n"
+    "장 마감 직후(당일 16시~) 자료는 KRX 정보데이터시스템 로그인(KRX 회원 아이디·비밀번호)이 있어야 받을 수 있어 여기서는 쓰지 않습니다.")
+cc = st.columns([1, 2])
+cc[0].metric("인증키", "설정됨" if _k else "없음")
+cc[1].markdown(("**임시 자료 날짜:** " + ", ".join(_prov)) if _prov else "임시로 채운 날 없음")
+if _k:
+    st.caption("인증키가 있으면 앱이 한 시간에 한 번 빠진 날을 자동으로 확인합니다. 바로 확인하려면 아래 버튼을 누르세요.")
+    if st.button("지금 KRX OPEN API로 빠진 날 채우기", width="stretch"):
+        st.cache_resource.clear()
+        logs = []
+        try:
+            with st.spinner("KRX OPEN API 자료 받는 중…"):
+                got = append_days(st.session_state["data_dir"], "krx_marcap", log=logs.append)
+            st.success(f"채운 날: {', '.join(got)}" if got else "채울 날이 없습니다 (이미 최신이거나, 아직 KRX가 자료를 올리지 않음).")
+        except Exception as e:
+            st.error(f"실패: {type(e).__name__}: {e}")
+        for m in logs:
+            st.caption(m)
+else:
+    with st.expander("인증키 받고 넣는 방법 (5분)", expanded=True):
+        st.markdown(
+            "1. [KRX OPEN API](https://openapi.krx.co.kr) 회원가입·로그인 (KRX 정보데이터시스템 계정과 별개)\n"
+            "2. 서비스 목록 → 주식 → **유가증권 일별매매정보**, **코스닥 일별매매정보** 각각 'API 이용신청' (승인까지 보통 1영업일)\n"
+            "3. 마이페이지 → API 인증키 발급내역에서 인증키 복사\n"
+            "4. Streamlit Cloud → 이 앱 ⋮ → **Settings → Secrets**에 아래 한 줄을 넣고 저장 (앱이 자동 재시작)\n\n"
+            "```toml\nKRX_API_KEY = \"여기에_인증키\"\n```\n"
+            "PC에서 돌릴 때는 환경변수 `KRX_API_KEY`로 넣으면 됩니다. 인증키는 저장소(GitHub)에 올리지 마세요.")
+
+st.divider()
 st.subheader("데이터셋 올리기 (웹 배포용)")
 st.markdown("PC에서 `scripts/convert_dataguide.py`로 만든 데이터셋 폴더(`C.parquet`, `meta.parquet` … 이 들어 있는 폴더)를 "
             "**zip으로 압축해** 올립니다. 올린 데이터는 이 앱 서버의 임시 저장소에만 들어가며, 서버가 재시작되면 사라집니다.")
