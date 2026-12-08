@@ -388,6 +388,16 @@ def strategy_editor(spec: dict, markets: list[str]):
             py["require_profit"] = st.checkbox("수익 중일 때만 추가 (종가 > 평균 매입가)", bool(py.get("require_profit")), key=k("py_p"),
                                                help="손실 중인 포지션에 물타기가 되는 것을 막는 구조적 조건")
             st.caption("강의 설정: 10거래일 · 직전 10일 고가 · 50% · 1회, 평균 노출 유지를 위해 진입 비중 배수 0.87")
+            _ex = spec.get("exits", {})
+            _quick = [lab for key, lab in (("ma_revert", "n일선 회복 청산"), ("rsi_above", "RSI 상향 청산"), ("take_profit_pct", "목표 수익 청산"))
+                      if _ex.get(key, {}).get("on")]
+            _ts = _ex.get("time_stop", {})
+            if _quick:
+                st.warning(f"이 전략의 {', '.join(_quick)}은(는) 주가가 반등하면 바로 매도 신호를 냅니다. 추가매수 조건(직전 고가 돌파)이 "
+                           "맞는 날에는 이미 매도 신호가 먼저 나 있어 **피라미딩이 작동하지 않습니다** (눌림매수형 전략은 추가매수 0건).")
+            elif _ts.get("on") and int(_ts.get("days", 999)) <= int(py.get("min_days", 10)):
+                st.warning(f"보유 기간 상한({int(_ts['days'])}일)이 추가매수 최소 보유일({int(py.get('min_days', 10))}일)보다 짧거나 같아 "
+                           "추가매수가 거의 일어나지 않습니다.")
 
     with st.expander("⑦ 체결 · 비용 · 기간" + star("costs"), expanded=False):
         x, co, per = spec["execution"], spec["costs"], spec["period"]
