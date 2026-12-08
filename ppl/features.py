@@ -74,7 +74,9 @@ class FeatureStore:
         return self._get(("fip", n), f)
 
     def bottom_alert(self):
-        """바닥 반등 알림 (2026-12 검토용). 1=급락 뒤 거래량 동반 급반등, 2=크게 밀린 뒤 50일선 회복, 0=없음.
+        """바닥 반등 알림 (2026-12 검토용). 1=급락 뒤 거래량 동반 급반등, 2=크게 밀린 뒤 50일선 회복,
+        3=하락 추세 뒤 20일선 돌파·안착(직전 20일 중 15일 이상 20일선 아래 & 60일선 하락 중 → 20일선 상향 돌파 →
+          돌파일 포함 3일 연속 20일선 위 & 20일선 5일 전보다 상승 & 5일 평균 거래대금 ≥ 60일 평균 × 1.2), 0=없음.
         실데이터 점검: 알림 종목은 이후 60일 수익률 중앙값이 낮고 −20% 손실 확률이 높다 → 매수 신호가 아니라 '재료 확인' 목록."""
         def f():
             f32 = lambda x: x.astype("float32", copy=False)
@@ -90,13 +92,25 @@ class FeatureStore:
             gap = C / ma50 - 1
             s2 = ((dd <= -0.30) & (C > ma50) & (C.shift(1) <= ma50.shift(1)) & (gap.rolling(20).min().shift(1) <= -0.20)).values & vol_ok
             del dd, ma50, gap
-            return pd.DataFrame(np.where(s1, 1, np.where(s2, 2, 0)).astype("int8"), index=C.index, columns=C.columns)
+            ma20 = C.rolling(20).mean(); ma60 = C.rolling(60).mean()
+            above = C > ma20
+            cross = above & ~above.shift(1, fill_value=False)
+            down_before = ((~above).astype("float32").shift(1).rolling(20).sum() >= 15) & (ma60 < ma60.shift(20))
+            cross_ok = (cross & down_before).shift(2, fill_value=False)                        # 2일 전 돌파
+            held = above.astype("float32").rolling(3).sum() >= 3                               # 돌파일 포함 3일 연속 위
+            TV = f32(self.ds.TV)
+            vol2 = (TV.rolling(5).mean() >= 1.2 * TV.rolling(60).mean()).values
+            del TV
+            s3 = (cross_ok & held & (ma20 > ma20.shift(5))).values & vol2
+            del ma20, ma60, above, cross, down_before, cross_ok, held
+            return pd.DataFrame(np.where(s1, 1, np.where(s2, 2, np.where(s3, 3, 0))).astype("int8"), index=C.index, columns=C.columns)
         return self._get("bottom_alert", f)
 
     def bottom_alert_recent(self, n=60):
         """최근 n거래일 안에 바닥 반등 알림이 있었는지."""
+        # 경고·제외 관문은 검증한 1·2번 알림만 쓴다 (3번 20일선 돌파·안착은 검토 목록 전용)
         return self._get(("bottom_alert_recent", n),
-                         lambda: (self.bottom_alert() > 0).astype("float32").rolling(n, min_periods=1).max().fillna(0) > 0)
+                         lambda: self.bottom_alert().isin([1, 2]).astype("float32").rolling(n, min_periods=1).max().fillna(0) > 0)
 
     # --- 가격 ---
     def ma(self, n):

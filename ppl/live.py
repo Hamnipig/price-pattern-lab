@@ -111,7 +111,7 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
         kind = {t: int(win[t][win[t] > 0].iloc[-1]) for t in hit}
         hi252 = fs.ds.H.iloc[max(0, d - 251):d + 1].max()
         alerts = pd.DataFrame({"종목코드": hit, "종목명": [names.get(t, "") for t in hit], "시장": [mkt.get(t, "") for t in hit],
-                               "알림": ["급락 뒤 급반등" if kind[t] == 1 else "50일선 회복" for t in hit],
+                               "알림": [{1: "급락 뒤 급반등", 2: "50일선 회복", 3: "20일선 돌파·안착"}[kind[t]] for t in hit],
                                "알림일": [last_day[t].date() for t in hit], "종가": C[hit].values,
                                "52주 고점 대비": (C[hit] / hi252[hit] - 1).values,
                                "5일 수익률": (C[hit] / fs.C.iloc[max(0, d - 5)][hit] - 1).values,
