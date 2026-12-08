@@ -58,7 +58,14 @@ def _store(data_dir: str, name: str, sig: tuple, schema: int) -> FeatureStore:
 
 
 def get_store(data_dir: str, name: str) -> FeatureStore:
-    return _store(data_dir, name, _data_signature(data_dir, name), CACHE_SCHEMA)
+    fs = _store(data_dir, name, _data_signature(data_dir, name), CACHE_SCHEMA)
+    if type(fs) is not FeatureStore:
+        # 코드가 다시 읽힌 뒤(_hotreload), 아직 예전 코드로 돌던 다른 세션이 예전 클래스 객체를 캐시에 다시 넣은 경우
+        _store.clear()
+        import gc
+        gc.collect()
+        fs = _store(data_dir, name, _data_signature(data_dir, name), CACHE_SCHEMA)
+    return fs
 
 
 def sidebar_dataset():
