@@ -120,3 +120,16 @@ def test_rs_blocks_and_watchlist(fs):
     assert "watch" in o
     r, t = backtest(fs, sig, s)
     assert len(t) > 0
+
+
+def test_cap_floor_and_lottery_gate(fs):
+    from ppl.presets import preset_rs_dip_small
+    s = preset_rs_dip_small()
+    s["universe"]["tv_min_eok"] = 0.0
+    sig = build_signals(fs, s)
+    cap = fs.ds.CAP.shift(1)
+    assert not (sig.base & ~(cap >= 1000).fillna(False)).any().any()            # 전일 시총 1,000억 미만은 제외
+    s["gates"]["ALL"]["no_lottery"].update(on=True, n=20, max_r=0.15)
+    sig2 = build_signals(fs, s)
+    big = fs.R.rolling(20, min_periods=1).max() > 0.15
+    assert not (sig2.setup & big).any().any()

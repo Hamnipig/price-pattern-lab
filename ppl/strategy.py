@@ -55,6 +55,8 @@ GATES = {
                             desc="최근 n일 안에 '급락 뒤 급반등'·'깊은 이격 뒤 50일선 회복' 알림이 있었던 종목은 신규 진입 안 함 "
                                  "(알림 종목은 추세 확인 신호가 나도 60일 성과가 나빴음)",
                             params=dict(n=(60, 10, 250, 10))),
+    "no_lottery": dict(label="복권형 급등 이력 제외", desc="최근 n일 중 하루라도 max_r 넘게 오른 날이 있으면 제외 — 한국 MAX 효과(하루 급등 종목의 이후 저조한 수익)",
+                       params=dict(n=(20, 5, 60, 5), max_r=(0.15, 0.05, 0.30, 0.01))),
     "max_runup": dict(label="단기 과열 제외", desc="최근 n일 수익률 ≤ max_ret — 며칠 새 급등한 종목은 단기 반전 위험으로 제외",
                       params=dict(n=(5, 2, 20, 1), max_ret=(0.25, 0.05, 1.0, 0.05))),
     "day_return_band": dict(label="신호일 상승률 구간 (Quality·Power·Impulse 분류)",
@@ -217,6 +219,8 @@ def tunable_params(spec) -> dict:
     u = spec["universe"]
     if u.get("top_cap"):
         out["universe.top_cap"] = (u["top_cap"], 50, 1000, 50)
+    if u.get("cap_min_eok"):
+        out["universe.cap_min_eok"] = (u["cap_min_eok"], 0, 50000, 500)
     if u.get("top_tv"):
         out["universe.top_tv"] = (u["top_tv"], 50, 1000, 50)
     return out
@@ -275,6 +279,8 @@ def _gate(fs: FeatureStore, k, p, base):
         return fs.info_discreteness(int(p["n"])) <= p["max_id"]
     if k == "no_bottom_alert":
         return ~fs.bottom_alert_recent(int(p["n"]))
+    if k == "no_lottery":
+        return fs.R.rolling(int(p["n"]), min_periods=1).max() <= p["max_r"]
     if k == "max_runup":
         return fs.mom(int(p["n"])) <= p["max_ret"]
     if k == "day_return_band":
@@ -466,6 +472,8 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
     if u.get("top_cap") and cap is not None:          # 전일(t−1) 시가총액 상위 N
         rk = cap.where(pre).rank(axis=1, ascending=False)
         base = base & (rk.shift(1) <= u["top_cap"]).fillna(False)
+    if u.get("cap_min_eok") and cap is not None:              # 전일(t−1) 시가총액 하한 (억원)
+        base = base & (cap.shift(1) >= float(u["cap_min_eok"])).fillna(False)
     if u.get("top_tv"):                                       # 전일(t−1) 20일 평균 거래대금 상위 N (시총 순위와 독립 → 교집합)
         rk = fs.tvma(20).where(pre).rank(axis=1, ascending=False)
         base = base & (rk.shift(1) <= u["top_tv"]).fillna(False)

@@ -177,6 +177,23 @@ def preset_rs_dip():
     return s
 
 
+def preset_rs_dip_small():
+    """코스닥 중소형 RS 리더 · 눌림매수 — 코스닥, 전일 시총 1,000억 이상, 거래대금 20억+.
+    대형판에서 두 가지만 바꿈 (중소형주는 변동·잡음이 커서 기준을 더 깊게):
+      · 진입: RSI(2) < 10 → < 5  (더 깊게 눌린 날만)
+      · 강세: 시장 대비 60일 초과수익 20%p → 30%p (테마성 반짝 강세 걸러냄)
+    실데이터(2017-01~2026-11): CAGR 7.4%, MDD −13.6%, 평균 노출 9.5%, KOSDAQ 200일선 아래 구간 연율 +9.3%(KOSDAQ −31.0%),
+    하락 구간 5곳 모두 플러스, 슬리피지 2배에서도 CAGR 4.4%. 원 로직 그대로면 CAGR 1.4%, MDD −41%."""
+    s = preset_rs_dip()
+    s["name"] = "코스닥 중소형 RS 리더 · 눌림매수 (시총 1천억+)"
+    s["universe"].update(markets=["KOSDAQ"], top_cap=0, cap_min_eok=1000.0, tv_min_eok=20.0)
+    for m in s["trigger"]:
+        s["trigger"][m]["th"] = 5.0
+    s["gates"]["ALL"]["rs_excess"]["min_ex"] = 0.30
+    s["portfolio"]["kosdaq_cap"] = 1.0
+    return s
+
+
 BUILTIN = {
     "v3 추세추종 (최종안)": preset_v3,
     "v3 추세추종 (KOSPI 전용)": preset_v3_kospi,
@@ -193,6 +210,7 @@ BUILTIN = {
     "Jarvis v2 · Power + 보완": lambda: preset_qpi_plus("Power"),
     "Jarvis v2 · Impulse + 보완": lambda: preset_qpi_plus("Impulse"),
     "하락장 RS 리더 · 눌림매수 (대형·단기)": preset_rs_dip,
+    "코스닥 중소형 RS 리더 · 눌림매수 (시총 1천억+)": preset_rs_dip_small,
 }
 
 
