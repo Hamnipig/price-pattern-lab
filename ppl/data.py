@@ -105,12 +105,31 @@ def _rp(path):
     return pd.read_parquet(path) if os.path.isfile(path) else None
 
 
+def release_memory():
+    """gc 후 해제된 힙을 운영체제에 돌려준다 (리눅스 glibc). 큰 데이터셋을 만든 직후 메모리 한도 초과 방지."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
 def load_dataset(name: str, data_dir: str = DATA_DIR) -> Dataset:
     p = os.path.join(data_dir, name)
     C = pd.read_parquet(f"{p}/C.parquet")
     C.index = pd.to_datetime(C.index)
     C = C.loc[:, C.notna().any()]
     C = C[C.notna().sum(axis=1) >= max(1, int(0.05 * C.shape[1]))]      # 거의 전 종목이 공란인 날 제거
+    X = _rp(f"{p}/_krx_extra.parquet")                # KRX OPEN API 임시 행 (긴 형식) → 패널 끝에 붙인다
+    if X is not None and len(X):
+        X["date"] = pd.to_datetime(X["date"])
+        X = X[X["date"] > C.index.max()]
+        if len(X):
+            C = pd.concat([C, X.pivot(index="date", columns="code", values="C")])
+    else:
+        X = None
     al = lambda df: None if df is None else df.reindex(index=C.index, columns=C.columns)
     ds = Dataset(
         name=name, C=C,
@@ -119,6 +138,20 @@ def load_dataset(name: str, data_dir: str = DATA_DIR) -> Dataset:
         CAP=al(_rp(f"{p}/CAP.parquet")), MKT=al(_rp(f"{p}/MKT.parquet")),
         meta=_rp(f"{p}/meta.parquet"), index=_rp(f"{p}/index.parquet"),
     )
+    if X is not None and len(X):
+        for k in ("H", "L", "O", "TV", "CAP", "MKT", "admin"):
+            df = getattr(ds, k)
+            if df is None:
+                continue
+            pv = X.pivot(index="date", columns="code", values=k).reindex(columns=df.columns)
+            df.loc[pv.index] = pv.astype(df.dtypes.iloc[0]).values if k != "admin" else pv.fillna(False).astype(bool).values
+        if ds.meta is not None:
+            nm = X.drop_duplicates("code", keep="last").set_index("code")
+            add = nm.loc[[c for c in nm.index if c not in ds.meta.index]]
+            if len(add):
+                extra = pd.DataFrame({"name": add["name"], "market": add["MKT"].map({1.0: "KOSPI", 2.0: "KOSDAQ"})})
+                extra.index.name = ds.meta.index.name
+                ds.meta = pd.concat([ds.meta, extra])
     for k in (("TV", "CAP") if low_memory_mode() else ()):  # 저메모리 모드: 거래대금 float32 (가격은 정밀도 유지)
         v = getattr(ds, k)
         if v is not None and (v.dtypes == "float64").all():

@@ -57,6 +57,8 @@ def _auto_krx_api(data_dir, name):
             open(mark, "w").close()
             return
         _free_memory()
+        from .data import release_memory
+        release_memory()
         with st.spinner("KRX OPEN API로 최근 거래일 자료를 확인하는 중…"):
             got = append_days(data_dir, name, log=lambda *a: None)
         open(mark, "w").close()

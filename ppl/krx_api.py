@@ -20,6 +20,7 @@ BASE = "https://data-dbg.krx.co.kr/svc/apis/sto"
 SERVICES = {"KOSPI": ("stk_bydd_trd", 1), "KOSDAQ": ("ksq_bydd_trd", 2)}
 SPAC_RE = re.compile(r"스팩\s*\d*\s*호?$|스팩\d|기업인수목적")
 PROV_FILE = "_provisional.txt"
+EXTRA_FILE = "_krx_extra.parquet"
 
 
 def get_key() -> str | None:
@@ -100,6 +101,18 @@ def _expected_days(last: pd.Timestamp, now: pd.Timestamp | None = None) -> list[
     return list(pd.bdate_range(last + pd.Timedelta(days=1), upto))
 
 
+def _last_row(path):
+    """큰 패널 parquet의 마지막 행만 (날짜, Series) — 전체를 DataFrame으로 올리지 않는다."""
+    import pyarrow.parquet as pq
+    t = pq.read_table(path)
+    n = t.num_rows - 1
+    idx_col = next((c for c in t.column_names if c in ("Date", "date", "__index_level_0__")), None)
+    d = pd.Timestamp(t.column(idx_col)[n].as_py()) if idx_col else None
+    vals = {c: t.column(c)[n].as_py() for c in t.column_names if c != idx_col}
+    del t
+    return d, pd.Series(vals, dtype="float64")
+
+
 def append_days(data_dir, name="krx_marcap", key=None, fetch=fetch_day, now=None, log=print, max_days=10) -> list[str]:
     """데이터셋 끝 이후의 거래일을 KRX OPEN API로 덧붙인다. 덧붙인 날짜 목록을 반환."""
     key = key or get_key()
@@ -109,9 +122,12 @@ def append_days(data_dir, name="krx_marcap", key=None, fetch=fetch_day, now=None
     if not os.path.isfile(os.path.join(p, "C.parquet")):
         return []
     rp = lambda k: pd.read_parquet(os.path.join(p, f"{k}.parquet")) if os.path.isfile(os.path.join(p, f"{k}.parquet")) else None
-    C = rp("C"); C.index = pd.to_datetime(C.index)
+    last_day, C_last = _last_row(os.path.join(p, "C.parquet"))
+    xp0 = os.path.join(p, EXTRA_FILE)
+    if os.path.isfile(xp0):
+        last_day = max(last_day, pd.to_datetime(pd.read_parquet(xp0, columns=["date"])["date"]).max())
     markets = [m for m in ("KOSPI", "KOSDAQ") if name != "kospi_marcap" or m == "KOSPI"]
-    days = _expected_days(C.index.max(), now)[-max_days:]
+    days = _expected_days(last_day, now)[-max_days:]
     got = []
     new_rows = []
     for d in days:
@@ -126,73 +142,49 @@ def append_days(data_dir, name="krx_marcap", key=None, fetch=fetch_day, now=None
         got.append(str(d.date()))
     if not new_rows:
         return []
-    # 메모리 절약: 패널을 하나씩 읽어 덧붙이고 바로 저장·해제한다 (웹 서버 메모리 한도 대비)
-    lastC = C.iloc[-1].astype("float64")
-    cols = list(C.columns)
-    for _, day in new_rows:
-        cols += [c for c in day.index if c not in cols]
-    rows = {k: [] for k in ("C", "O", "H", "L", "TV", "CAP", "MKT", "sect")}
+    # 메모리 절약: 큰 패널(C·H·L…)은 건드리지 않고, 덧붙일 날만 작은 파일(_krx_extra.parquet, 긴 형식)에 쌓는다.
+    # load_dataset이 읽을 때 패널 끝에 붙인다. 이어 붙일 기준(전날 수정종가)은 C의 마지막 행 + 이미 쌓인 임시 행.
+    xp = os.path.join(p, EXTRA_FILE)
+    old = pd.read_parquet(xp) if os.path.isfile(xp) else None
+    if old is not None and len(old):
+        old["date"] = pd.to_datetime(old["date"])
+        lastC = old[old.date == old.date.max()].set_index("code")["C"]
+        lastC = lastC.combine_first(C_last)
+    else:
+        lastC = C_last
+    recs = []
     for d, day in new_rows:
-        raw = day.reindex(cols)
-        prev = lastC.reindex(cols)
-        adjC = (prev * (1 + raw["R"])).where(prev.notna() & raw["R"].notna(), raw["C"])   # 신규 상장·직전 공란은 원 가격
-        k_ = adjC / raw["C"]
-        rows["C"].append(adjC.rename(d))
-        for k in ("O", "H", "L"):
-            rows[k].append((raw[k] * k_).rename(d))
-        for k in ("TV", "CAP", "MKT"):
-            rows[k].append(raw[k].astype("float64").rename(d))
-        rows["sect"].append(raw["sect"].fillna("").rename(d))
-        lastC = adjC
-    C = pd.concat([C.reindex(columns=cols), pd.DataFrame(rows["C"])])
-    C.to_parquet(os.path.join(p, "C.parquet"))
-    del C
-    prev_cap = None
-    for k in ("O", "H", "L", "TV", "CAP", "MKT", "admin"):
-        v = rp(k)
-        if v is None:
-            continue
-        v.index = pd.to_datetime(v.index)
-        v = v.reindex(columns=cols)
-        if k == "CAP":
-            prev_cap = v.iloc[-1].astype("float64")
-        if k == "admin":
-            last = v.iloc[-1].fillna(False).astype(bool)
-            add = []
-            for (d, _), sect in zip(new_rows, rows["sect"]):
-                last = sect.str.contains("관리종목") | last
-                add.append(last.rename(d))
-            v = pd.concat([v.fillna(False).astype(bool), pd.DataFrame(add).astype(bool)])
-        else:
-            dt = v.dtypes.iloc[0] if len(v.dtypes) else "float64"
-            v = pd.concat([v, pd.DataFrame(rows[k]).astype(dt)])
-        v.to_parquet(os.path.join(p, f"{k}.parquet"))
-        del v
+        prev = lastC.reindex(day.index)
+        adjC = (prev * (1 + day["R"])).where(prev.notna() & day["R"].notna(), day["C"])   # 신규 상장·직전 공란은 원 가격
+        k_ = adjC / day["C"]
+        recs.append(pd.DataFrame({"date": d, "code": day.index, "C": adjC.values, "O": (day["O"] * k_).values,
+                                  "H": (day["H"] * k_).values, "L": (day["L"] * k_).values, "TV": day["TV"].values,
+                                  "CAP": day["CAP"].values, "MKT": day["MKT"].astype("float64").values,
+                                  "admin": day["sect"].fillna("").str.contains("관리종목").values, "R": day["R"].values,
+                                  "name": day["name"].values}))
+        lastC = adjC.combine_first(lastC)
+    ext = pd.concat(([old] if old is not None else []) + recs, ignore_index=True)
+    ext.to_parquet(xp)
     # 대용 지수: 전일 시가총액 가중 일간 수익률 (build_dataset과 같은 정의)
     index = rp("index"); index.index = pd.to_datetime(index.index)
-    capw = prev_cap
-    for (d, day), cap_row, mkt_row in zip(new_rows, rows["CAP"], rows["MKT"]):
-        R = day["R"].reindex(cols)
+    cap_prev = _last_row(os.path.join(p, "CAP.parquet"))[1] if os.path.isfile(os.path.join(p, "CAP.parquet")) else None
+    if old is not None and len(old):
+        cap_prev = old[old.date == old.date.max()].set_index("code")["CAP"].combine_first(cap_prev) if cap_prev is not None else \
+            old[old.date == old.date.max()].set_index("code")["CAP"]
+    for (d, day), rec in zip(new_rows, recs):
         rets = {}
         for m in markets:
-            r_ = R.where(mkt_row == SERVICES[m][1])
-            w_ = (capw if capw is not None else pd.Series(1.0, index=cols)).where(r_.notna())
-            rets[m] = float((w_ * r_).sum() / w_.sum()) if w_.sum() > 0 else 0.0
+            r_ = day["R"].where(day["MKT"] == SERVICES[m][1]).dropna()
+            w_ = cap_prev.reindex(r_.index) if cap_prev is not None else pd.Series(1.0, index=r_.index)
+            w_ = w_.where(w_ > 0).dropna(); r_ = r_.reindex(w_.index)
+            rets[m] = float((w_ * r_).sum() / w_.sum()) if len(w_) and w_.sum() > 0 else 0.0
         last_ix = index.iloc[-1]
         new_ix = {c: last_ix[c] * (1 + rets.get(c, rets.get("KOSPI", 0.0))) for c in index.columns if c != "BENCH"}
         if "BENCH" in index.columns:
             new_ix["BENCH"] = last_ix["BENCH"] * (1 + rets.get("KOSPI", 0.0))
         index.loc[d] = pd.Series(new_ix)
-        capw = cap_row
+        cap_prev = rec.set_index("code")["CAP"].combine_first(cap_prev) if cap_prev is not None else rec.set_index("code")["CAP"]
     index.to_parquet(os.path.join(p, "index.parquet"))
-    meta = rp("meta")
-    for _, day in new_rows:
-        nc = [c for c in day.index if c not in meta.index]
-        if nc:
-            add = pd.DataFrame({"name": day.loc[nc, "name"], "market": ["KOSPI" if x == 1 else "KOSDAQ" for x in day.loc[nc, "MKT"]]})
-            add.index.name = meta.index.name
-            meta = pd.concat([meta, add])
-    meta.to_parquet(os.path.join(p, "meta.parquet"))
     prov = provisional_dates(p) + got
     with open(os.path.join(p, PROV_FILE), "w") as f:
         f.write("\n".join(sorted(set(prov))))

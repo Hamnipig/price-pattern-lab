@@ -197,11 +197,14 @@ def ensure_web_dataset(data_dir, name="krx_marcap", markets=("KOSPI", "KOSDAQ"),
     save_dataset(ds, data_dir)
     events.to_csv(os.path.join(p, "corporate_actions.csv"), index=False, encoding="utf-8-sig")
     write_format(p)
-    try:                                                # marcap으로 다시 만들었으니 예전 임시(KRX OPEN API) 표시는 지운다
-        os.remove(os.path.join(p, "_provisional.txt"))
-    except OSError:
-        pass
-    del ds
+    for f in ("_provisional.txt", "_krx_extra.parquet"):   # marcap으로 다시 만들었으니 예전 임시(KRX OPEN API) 자료는 지운다
+        try:
+            os.remove(os.path.join(p, f))
+        except OSError:
+            pass
+    del ds, events
+    from .data import release_memory
+    release_memory()
     try:                                                # marcap에 아직 없는 최근 거래일은 KRX OPEN API(인증키 있을 때)로 채운다
         from .krx_api import append_days
         append_days(data_dir, name, log=log)
