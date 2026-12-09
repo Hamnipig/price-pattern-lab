@@ -23,7 +23,12 @@ PROV_FILE = "_provisional.txt"
 EXTRA_FILE = "_krx_extra.parquet"
 
 
+PROXY_KEY = "__proxy__"   # 클라우드 환경의 '네트워크 시크릿'이 요청에 인증키를 붙여 주는 경우 (키가 세션 안에 없음)
+
+
 def get_key() -> str | None:
+    if os.environ.get("KRX_API_KEY_VIA_PROXY") == "1":
+        return PROXY_KEY
     k = os.environ.get("KRX_API_KEY")
     if k:
         return k.strip()
@@ -52,7 +57,8 @@ def fetch_day(date, market: str, key: str, timeout=20) -> pd.DataFrame:
     import requests
     svc, _ = SERVICES[market]
     d = pd.Timestamp(date).strftime("%Y%m%d")
-    r = requests.get(f"{BASE}/{svc}", params={"basDd": d}, headers={"AUTH_KEY": key}, timeout=timeout)
+    headers = {} if key == PROXY_KEY else {"AUTH_KEY": key}
+    r = requests.get(f"{BASE}/{svc}", params={"basDd": d}, headers=headers, timeout=timeout)
     if r.status_code in (401, 403):
         raise PermissionError(f"KRX OPEN API 인증 실패({r.status_code}): 인증키와 '{svc}' 서비스 이용신청 승인 여부를 확인하세요.")
     r.raise_for_status()

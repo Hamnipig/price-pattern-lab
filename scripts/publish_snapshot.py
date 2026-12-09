@@ -39,6 +39,37 @@ def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True)
 
 
+def publish(data_dir, name="krx_marcap", repo=REPO_DEFAULT, fold=False, extra=None, log=print) -> dict:
+    """기준 파일을 snapshot 브랜치에 덮어써 올리고 manifest를 반환한다."""
+    if repo.lower().endswith("price-pattern-lab"):
+        raise SystemExit("공개 저장소에는 데이터를 올리지 않습니다.")
+    tmp = tempfile.mkdtemp()
+    try:
+        path = fold_extra(data_dir, name, os.path.join(tmp, "fold")) if fold else os.path.join(data_dir, name)
+        man = build_manifest(path, name, tag="")
+        man["tag"] = f"{name}-{man['end'].replace('-', '')}"
+        man.update(extra or {})
+        work = os.path.join(tmp, "repo")
+        os.makedirs(os.path.join(work, name))
+        for fn in man["files"]:
+            shutil.copy2(os.path.join(path, fn), os.path.join(work, name, fn))
+        with open(os.path.join(work, name, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump(man, f, ensure_ascii=False, indent=1)
+        with open(os.path.join(work, "README.md"), "w", encoding="utf-8") as f:
+            f.write(f"# 데이터 기준 파일 (비공개)\n\n{name}: {man['start']} ~ {man['end']} · {man['n_days']}거래일 · "
+                    f"{man['n_codes']}종목 (상장폐지 포함)\n\n원천: {man['source']}"
+                    + (" + KRX OPEN API 보충분" if fold else "") +
+                    "\n\nPrice Pattern Lab 웹 앱이 재시작 때 읽기 전용 토큰으로 받는다. 이 브랜치는 갱신 때마다 덮어쓴다.\n")
+        git("init", "-q", "-b", BRANCH, cwd=work)
+        git("add", "-A", cwd=work)
+        git("commit", "-q", "-m", f"{man['tag']} 기준 파일", cwd=work)
+        git("push", "-q", "-f", f"https://github.com/{repo}", f"{BRANCH}:{BRANCH}", cwd=work)
+        log(f"올림: {repo}@{BRANCH} {man['tag']} ({sum(v['bytes'] for v in man['files'].values()) / 1e6:.0f}MB)")
+        return man
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", required=True)
@@ -46,31 +77,7 @@ def main():
     ap.add_argument("--repo", default=REPO_DEFAULT)
     ap.add_argument("--fold", action="store_true", help="KRX OPEN API 보충분을 합쳐서 올린다")
     a = ap.parse_args()
-    if a.repo.lower().endswith("price-pattern-lab"):
-        sys.exit("공개 저장소에는 데이터를 올리지 않습니다.")
-    tmp = tempfile.mkdtemp()
-    try:
-        path = fold_extra(a.data_dir, a.name, os.path.join(tmp, "fold")) if a.fold else os.path.join(a.data_dir, a.name)
-        man = build_manifest(path, a.name, tag="")
-        man["tag"] = f"{a.name}-{man['end'].replace('-', '')}"
-        work = os.path.join(tmp, "repo")
-        os.makedirs(os.path.join(work, a.name))
-        for fn in man["files"]:
-            shutil.copy2(os.path.join(path, fn), os.path.join(work, a.name, fn))
-        with open(os.path.join(work, a.name, "manifest.json"), "w", encoding="utf-8") as f:
-            json.dump(man, f, ensure_ascii=False, indent=1)
-        with open(os.path.join(work, "README.md"), "w", encoding="utf-8") as f:
-            f.write(f"# 데이터 기준 파일 (비공개)\n\n{a.name}: {man['start']} ~ {man['end']} · {man['n_days']}거래일 · "
-                    f"{man['n_codes']}종목 (상장폐지 포함)\n\n원천: {man['source']}"
-                    + (" + KRX OPEN API 보충분" if a.fold else "") +
-                    "\n\nPrice Pattern Lab 웹 앱이 재시작 때 읽기 전용 토큰으로 받는다. 이 브랜치는 갱신 때마다 덮어쓴다.\n")
-        git("init", "-q", "-b", BRANCH, cwd=work)
-        git("add", "-A", cwd=work)
-        git("commit", "-q", "-m", f"{man['tag']} 기준 파일", cwd=work)
-        git("push", "-f", f"https://github.com/{a.repo}", f"{BRANCH}:{BRANCH}", cwd=work)
-        print(f"올림: {a.repo}@{BRANCH} {man['tag']} ({sum(v['bytes'] for v in man['files'].values()) / 1e6:.0f}MB)")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    publish(a.data_dir, a.name, a.repo, a.fold)
 
 
 if __name__ == "__main__":

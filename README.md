@@ -24,6 +24,9 @@ Streamlit secrets에 `PPL_DATA_TOKEN`(그 저장소 하나에 Contents 읽기 �
 > 데이터셋을 비공개 저장소(`PPL_DATA_REPO`, 기본 Hamnipig/ppl-data)의 `snapshot` 브랜치에 올려 두고 받습니다 (`ppl/datastore.py`).
 > 기준 파일 갱신: `python scripts/publish_snapshot.py --data-dir <데이터 폴더> --fold` (KRX OPEN API 보충분을 합쳐 브랜치를 덮어씀 —
 > 이력이 쌓이지 않아 저장소 크기가 늘지 않음). 받은 파일은 sha256으로 검증합니다. 데이터는 공개 저장소에 올리지 않습니다.
+> 월간 자동 갱신: `python scripts/monthly_snapshot.py` — 매월 5일(주말·공휴일·KRX 휴장일이면 직후 영업일)에 기준 파일 + KRX 보충분을
+> 합쳐 다시 올립니다. 채우지 못한 영업일·날짜 중복·종목 수·수익률 이상이 있으면 올리지 않습니다. 정기 작업이 5~12일 매일 부르고
+> 스크립트가 실행일·이번 달 완료 여부를 판단합니다. 클라우드에서는 KRX 인증키를 네트워크 시크릿으로 두고 `KRX_API_KEY_VIA_PROXY=1`.
 지수는 시가총액 가중 대용지수(가격지수, 배당 미포함)입니다.
 
 **저메모리 모드:** 메모리 한도가 4GB 미만인 서버(예: Streamlit Community Cloud)에서는 자동으로 계산 지표와 거래대금을 float32로 저장합니다.
