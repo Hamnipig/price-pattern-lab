@@ -83,3 +83,23 @@ def test_duplicate_extra_rows_are_tolerated(tmp_path):
     pd.DataFrame([row, row]).to_parquet(tmp_path / "krx_marcap" / "_krx_extra.parquet")     # 동시 실행으로 생긴 중복
     ds2 = load_dataset("krx_marcap", str(tmp_path))
     assert ds2.C.index[-1] == nxt and ds2.C.loc[nxt, c0] == 1.0
+
+
+def test_backlog_fills_oldest_first(tmp_path):
+    """보충할 날이 한도보다 많으면 오래된 날부터 채워 중간이 비지 않고, 다음 실행에서 이어서 채운다."""
+    ds = make_sample_dataset(n_kospi=30, n_kosdaq=10, start="2024-01-02", end="2024-06-28")
+    ds.name = "krx_marcap"
+    save_dataset(ds, str(tmp_path))
+    days = pd.bdate_range(ds.C.index[-1] + pd.Timedelta(days=1), periods=5)
+    asked = []
+
+    def fake(d, market, key):
+        asked.append(d)
+        return pd.DataFrame() if market == "KOSDAQ" else parse_rows(_rows(ds, d, None), "KOSPI")
+
+    now = days[-1] + pd.Timedelta(days=1, hours=9)
+    got = append_days(str(tmp_path), key="x", fetch=fake, now=now, log=lambda *a: None, max_days=3)
+    assert got == [str(d.date()) for d in days[:3]]
+    got2 = append_days(str(tmp_path), key="x", fetch=fake, now=now, log=lambda *a: None, max_days=3)
+    assert got2 == [str(d.date()) for d in days[3:]]
+    assert list(load_dataset("krx_marcap", str(tmp_path)).C.index[-5:]) == list(days)

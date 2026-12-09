@@ -191,23 +191,50 @@ def ensure_web_dataset(data_dir, name="krx_marcap", markets=("KOSPI", "KOSDAQ"),
     p = os.path.join(data_dir, name)
     if not refresh and not needs_rebuild(p):
         return p
+    os.makedirs(data_dir, exist_ok=True)
+    import fcntl
+    with open(os.path.join(data_dir, f"_{name}_build.lock"), "w") as lk:   # 여러 세션이 동시에 받지 않도록 (메모리·호출 절약)
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            if not refresh and not needs_rebuild(p):             # 기다리는 동안 다른 세션이 이미 만들었으면 그대로 쓴다
+                return p
+            return _ensure_locked(data_dir, name, markets, start, refresh, log)
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def _ensure_locked(data_dir, name, markets, start, refresh, log):
+    p = os.path.join(data_dir, name)
+    from .datastore import fetch_snapshot, get_token
+    if name == "krx_marcap" and get_token():
+        # 공개 marcap 저장소가 사라졌으므로(2026-12, 404) 비공개 저장소의 기준 파일을 먼저 쓴다
+        try:
+            fetch_snapshot(data_dir, name, log=log)
+            _after_build(data_dir, name, p, log)
+            return p
+        except Exception as e:
+            log(f"비공개 저장소 기준 파일 받기 실패: {type(e).__name__}: {e} — 공개 marcap을 시도합니다")
     years = range(pd.Timestamp(start).year, pd.Timestamp.today().year + 1)
     paths = download_years(years, os.path.join(data_dir, "_marcap_cache"), refresh_current=True, log=log)
     ds, events, _ = build_dataset(paths, markets, start, name=name, log=log)
     save_dataset(ds, data_dir)
     events.to_csv(os.path.join(p, "corporate_actions.csv"), index=False, encoding="utf-8-sig")
     write_format(p)
-    for f in ("_provisional.txt", "_krx_extra.parquet"):   # marcap으로 다시 만들었으니 예전 임시(KRX OPEN API) 자료는 지운다
+    del ds, events
+    _after_build(data_dir, name, p, log)
+    return p
+
+
+def _after_build(data_dir, name, p, log):
+    for f in ("_provisional.txt", "_krx_extra.parquet"):   # 새로 만들었으니 예전 임시(KRX OPEN API) 자료는 지운다
         try:
             os.remove(os.path.join(p, f))
         except OSError:
             pass
-    del ds, events
     from .data import release_memory
     release_memory()
-    try:                                                # marcap에 아직 없는 최근 거래일은 KRX OPEN API(인증키 있을 때)로 채운다
+    try:                                                # 기준 파일에 아직 없는 최근 거래일은 KRX OPEN API(인증키 있을 때)로 채운다
         from .krx_api import append_days
-        append_days(data_dir, name, log=log)
-    except Exception as e:                              # 네트워크·인증 실패는 marcap 데이터로 계속
+        append_days(data_dir, name, log=log, max_days=80)
+    except Exception as e:                              # 네트워크·인증 실패는 기준 파일 데이터로 계속
         log(f"KRX OPEN API 보충 실패: {type(e).__name__}: {e}")
-    return p

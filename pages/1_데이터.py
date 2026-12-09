@@ -76,25 +76,41 @@ else:
         st.caption("분위수는 그날까지의 값만 쓰는 확장 윈도우(252일 이후). 이후 20일 수익률은 구간이 겹치므로 탐색용입니다.")
 
 st.divider()
-st.subheader("공개 데이터(marcap)로 만들기·갱신")
-st.markdown("[FinanceData/marcap](https://github.com/FinanceData/marcap)은 KRX 전 종목 일별 시세를 매일 쌓는 공개 저장소입니다. "
-            "상장폐지 종목과 관리종목 지정이 들어 있고, 로그인 없이 받을 수 있습니다. 올해 파일만 새로 받으므로 갱신은 빠릅니다.")
-cc = st.columns(2)
-if cc[0].button("KOSPI+KOSDAQ 최신으로 갱신 (krx_marcap)", width="stretch"):
-    from ppl.marcap import ensure_web_dataset
-    st.cache_resource.clear()                      # 갱신 전에 기존 캐시를 비워 메모리 확보
-    with st.spinner("marcap 받는 중…"):
-        ensure_web_dataset(st.session_state["data_dir"], refresh=True, log=lambda *a: None)
-    st.session_state["dataset"] = "krx_marcap"
-    st.rerun()
-if cc[1].button("KOSPI만 따로 만들기/갱신 (kospi_marcap · 더 가벼움)", width="stretch"):
-    from ppl.marcap import ensure_web_dataset
-    st.cache_resource.clear()
-    with st.spinner("marcap 받는 중…"):
-        ensure_web_dataset(st.session_state["data_dir"], name="kospi_marcap", markets=("KOSPI",), refresh=True, log=lambda *a: None)
-    st.session_state["dataset"] = "kospi_marcap"
-    st.rerun()
-st.caption("웹(Streamlit Cloud)은 12시간 접속이 없으면 잠들고 저장 공간이 초기화됩니다. 다시 열면 KOSPI+KOSDAQ 데이터셋을 자동으로 다시 만듭니다. "
+st.subheader("기준 데이터 (비공개 저장소)")
+from ppl.datastore import get_repo, get_token, snapshot_info
+_snap = snapshot_info(os.path.join(st.session_state["data_dir"], "krx_marcap"))
+st.markdown(
+    "공개 marcap 저장소(FinanceData/marcap)가 **2026년 12월 GitHub에서 사라졌습니다**(404). 그 전에 marcap으로 만들어 둔 "
+    "krx_marcap 데이터셋(상장폐지 포함, 2015-12 ~)을 **비공개 저장소**에 기준 파일로 올려 두었고, 웹 앱은 저장 공간이 비었을 때"
+    "(재시작 직후)만 받습니다. 기준 파일 이후 거래일은 아래 KRX OPEN API로 채웁니다.")
+cc = st.columns([1, 2])
+cc[0].metric("읽기 토큰 (PPL_DATA_TOKEN)", "설정됨" if get_token() else "없음")
+cc[1].markdown((f"**지금 기준 파일:** {_snap.get('tag')} · {_snap.get('start')} ~ {_snap.get('end')} · {_snap.get('n_codes')}종목")
+               if _snap else "지금 데이터셋은 기준 파일에서 받은 것이 아닙니다.")
+if get_token():
+    if st.button("비공개 저장소에서 최신 기준 파일 다시 받기 (krx_marcap)", width="stretch"):
+        from ppl.marcap import ensure_web_dataset
+        st.cache_resource.clear()                      # 받기 전에 기존 캐시를 비워 메모리 확보
+        logs = []
+        try:
+            with st.spinner("기준 파일 받는 중… (약 160MB)"):
+                ensure_web_dataset(st.session_state["data_dir"], refresh=True, log=logs.append)
+            st.session_state["dataset"] = "krx_marcap"
+            st.rerun()
+        except Exception as e:
+            st.error(f"실패: {type(e).__name__}: {e}")
+        for m in logs:
+            st.caption(m)
+else:
+    with st.expander("읽기 토큰 넣는 방법", expanded=True):
+        st.markdown(
+            f"1. GitHub → Settings → Developer settings → **Fine-grained tokens** → Generate new token\n"
+            f"2. Repository access: **Only select repositories** → `{get_repo()}` 하나만\n"
+            "3. Permissions → Repository permissions → **Contents: Read-only** (나머지는 그대로)\n"
+            "4. Streamlit Cloud → 이 앱 ⋮ → **Settings → Secrets**에 아래 한 줄 추가 후 저장 (앱 자동 재시작)\n\n"
+            "```toml\nPPL_DATA_TOKEN = \"github_pat_...\"\n```\n"
+            "토큰은 저장소(GitHub 코드)에 넣지 마세요.")
+st.caption("웹(Streamlit Cloud)은 오래 접속이 없으면 잠들고 저장 공간이 초기화됩니다. 다시 열면 기준 파일을 자동으로 받습니다(1분 안팎). "
            "지수는 시가총액 가중 대용지수(가격지수, 배당 미포함)라 벤치마크 수익률이 TR 지수보다 낮게 나옵니다.")
 
 st.divider()
@@ -103,9 +119,9 @@ from ppl.krx_api import get_key, append_days, provisional_dates
 _k = get_key()
 _prov = provisional_dates(os.path.join(st.session_state["data_dir"], "krx_marcap"))
 st.markdown(
-    "marcap은 보통 하루 이틀 늦게 올라옵니다. 한국거래소 **KRX OPEN API**(무료 인증키)는 전날 전 종목 시세(시가·고가·저가·종가·"
-    "거래대금·시가총액)를 **다음 날 오전 8시께** 제공하므로, marcap에 아직 없는 날을 임시로 채울 수 있습니다. "
-    "임시로 채운 날은 나중에 marcap으로 갱신하면 marcap 값으로 바뀝니다.\n\n"
+    "한국거래소 **KRX OPEN API**(무료 인증키)는 전날 전 종목 시세(시가·고가·저가·종가·거래대금·시가총액)를 "
+    "**다음 날 오전 8시께** 제공합니다. 기준 파일 이후 거래일을 이것으로 채웁니다(등락률로 수정주가를 이어 붙임). "
+    "채운 날은 기준 파일을 새로 올릴 때 합쳐집니다.\n\n"
     "장 마감 직후(당일 16시~) 자료는 KRX 정보데이터시스템 로그인(KRX 회원 아이디·비밀번호)이 있어야 받을 수 있어 여기서는 쓰지 않습니다.")
 cc = st.columns([1, 2])
 cc[0].metric("인증키", "설정됨" if _k else "없음")

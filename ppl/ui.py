@@ -63,7 +63,7 @@ def _auto_krx_api(data_dir, name):
             got = append_days(data_dir, name, log=lambda *a: None)
         open(mark, "w").close()
         if got:
-            st.toast(f"KRX OPEN API로 {', '.join(got)} 자료를 채웠습니다 (marcap 반영 전 임시 자료).")
+            st.toast(f"KRX OPEN API로 {', '.join(got)} 자료를 채웠습니다 (기준 파일 이후 임시 자료).")
     except Exception as e:
         open(mark, "w").close()
         st.warning(f"KRX OPEN API 확인 실패({type(e).__name__}): {e}")
@@ -97,6 +97,12 @@ def get_store(data_dir: str, name: str) -> FeatureStore:
     return fs
 
 
+def _no_token_hint():
+    from .datastore import get_token
+    return ("'데이터' 페이지에서 다시 시도하세요." if get_token() else
+            "Streamlit secrets에 PPL_DATA_TOKEN(비공개 데이터 저장소 읽기 토큰)이 없습니다. '데이터' 페이지의 안내를 보세요.")
+
+
 def sidebar_dataset():
     init_state()
     ss = st.session_state
@@ -121,12 +127,12 @@ def sidebar_dataset():
             try:
                 from .marcap import ensure_web_dataset
                 _free_memory()
-                with st.spinner("실제 시장 데이터(marcap)를 받는 중… (처음 한 번 1~2분)"):
+                with st.spinner("실제 시장 데이터를 받는 중… (비공개 저장소 기준 파일, 1분 안팎)"):
                     ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
                 names = list_datasets(ss["data_dir"])
                 ss["dataset"] = "krx_marcap"
             except Exception as e:
-                st.warning(f"marcap 자동 수집 실패({type(e).__name__}). '데이터' 페이지에서 다시 시도하세요.")
+                st.warning(f"실제 데이터 받기 실패({type(e).__name__}). " + _no_token_hint())
         if not names:
             # 데이터가 없을 때(웹 첫 실행·잠자기 후 재시작): 공개 marcap으로 KOSPI 데이터셋을 자동 생성
             try:
@@ -134,10 +140,10 @@ def sidebar_dataset():
                     raise RuntimeError("자동 수집 꺼짐(PPL_AUTO_MARCAP=0)")
                 from .marcap import ensure_web_dataset
                 _free_memory()
-                with st.spinner("공개 marcap 데이터로 KOSPI+KOSDAQ 데이터셋을 만드는 중… (처음 한 번 1~2분)"):
+                with st.spinner("실제 시장 데이터를 받는 중… (비공개 저장소 기준 파일, 1분 안팎)"):
                     ensure_web_dataset(ss["data_dir"], log=lambda *a: None)
             except Exception as e:                       # 네트워크 불가 등 → 합성 샘플
-                st.warning(f"marcap 자동 수집 실패({type(e).__name__}). 합성 샘플 데이터로 대신합니다.")
+                st.warning(f"실제 데이터 받기 실패({type(e).__name__}). 합성 샘플 데이터로 대신합니다. " + _no_token_hint())
                 try:
                     save_dataset(make_sample_dataset(), ss["data_dir"])
                 except OSError:

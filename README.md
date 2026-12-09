@@ -16,8 +16,14 @@ GitHub는 코드만 보관하므로, 화면 링크는 Streamlit Community Cloud�
 2. Repository `Hamnipig/price-pattern-lab`, Branch `main`, Main file path `app.py` → **Deploy**
 3. 몇 분 뒤 `https://<이름>.streamlit.app` 링크가 생깁니다. 저장소가 Private이면 앱도 기본으로 본인만 볼 수 있고, Settings → Sharing에서 볼 사람을 초대합니다.
 
-**데이터는 올릴 필요가 없습니다.** 앱이 처음 열릴 때(그리고 12시간 미접속으로 잠들었다 깨어날 때) 공개 저장소 marcap에서
-KOSPI+KOSDAQ 상장폐지 포함 데이터셋(`krx_marcap`)을 스스로 받아 만듭니다 (약 1분). '데이터' 페이지의 갱신 버튼은 올해 파일만 새로 받습니다.
+**데이터는 올릴 필요가 없습니다.** 앱이 처음 열릴 때(그리고 잠들었다 깨어날 때) 비공개 데이터 저장소의 기준 파일
+(`krx_marcap`, KOSPI+KOSDAQ 상장폐지 포함, 2015-12 ~)을 받고(약 15초~1분), 그 이후 거래일은 KRX OPEN API로 채웁니다.
+Streamlit secrets에 `PPL_DATA_TOKEN`(그 저장소 하나에 Contents 읽기 권한만 있는 fine-grained token)과 `KRX_API_KEY`가 필요합니다.
+
+> 2026-12-08: 원래 데이터 원천이던 공개 저장소 FinanceData/marcap이 GitHub에서 사라졌습니다(404). 그 전에 marcap으로 만든
+> 데이터셋을 비공개 저장소(`PPL_DATA_REPO`, 기본 Hamnipig/ppl-data)의 `snapshot` 브랜치에 올려 두고 받습니다 (`ppl/datastore.py`).
+> 기준 파일 갱신: `python scripts/publish_snapshot.py --data-dir <데이터 폴더> --fold` (KRX OPEN API 보충분을 합쳐 브랜치를 덮어씀 —
+> 이력이 쌓이지 않아 저장소 크기가 늘지 않음). 받은 파일은 sha256으로 검증합니다. 데이터는 공개 저장소에 올리지 않습니다.
 지수는 시가총액 가중 대용지수(가격지수, 배당 미포함)입니다.
 
 **저메모리 모드:** 메모리 한도가 4GB 미만인 서버(예: Streamlit Community Cloud)에서는 자동으로 계산 지표와 거래대금을 float32로 저장합니다.
@@ -49,7 +55,7 @@ python scripts/convert_dataguide.py --krx300 krx300_팩터_raw_1.xlsx --index �
   --kospi-codes data/kospi_delisted/meta.parquet --name krx300
 ```
 
-### 실데이터 연결 (marcap 공개 데이터 · 로그인 불필요 · 권장)
+### 실데이터 연결 (marcap 공개 데이터 — 2026-12 저장소 삭제로 지금은 받을 수 없음, 기록용)
 
 [FinanceData/marcap](https://github.com/FinanceData/marcap)은 KRX 전 종목 일별 시세를 매일 쌓는 공개 저장소입니다.
 날짜마다 그날 상장 종목이 모두 들어 있어 **상장폐지 종목이 포함**되고, 소속부 정보로 **관리종목·투자주의환기 지정**도 알 수 있습니다.

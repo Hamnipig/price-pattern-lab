@@ -113,7 +113,7 @@ def _last_row(path):
     return d, pd.Series(vals, dtype="float64")
 
 
-def append_days(data_dir, name="krx_marcap", key=None, fetch=fetch_day, now=None, log=print, max_days=10) -> list[str]:
+def append_days(data_dir, name="krx_marcap", key=None, fetch=fetch_day, now=None, log=print, max_days=40) -> list[str]:
     """데이터셋 끝 이후의 거래일을 KRX OPEN API로 덧붙인다. 덧붙인 날짜 목록을 반환.
     여러 세션이 동시에 불러도 한 번만 돌도록 파일 잠금을 건다."""
     key = key or get_key()
@@ -138,7 +138,10 @@ def _append_days_locked(p, name, key, fetch, now, log, max_days):
     if os.path.isfile(xp0):
         last_day = max(last_day, pd.to_datetime(pd.read_parquet(xp0, columns=["date"])["date"]).max())
     markets = [m for m in ("KOSPI", "KOSDAQ") if name != "kospi_marcap" or m == "KOSPI"]
-    days = _expected_days(last_day, now)[-max_days:]
+    days = _expected_days(last_day, now)
+    if len(days) > max_days:                              # 오래된 날부터 채운다 (최근 날만 채우면 중간이 빈다). 나머지는 다음 실행에서
+        log(f"보충할 날이 {len(days)}일이라 앞의 {max_days}일만 채웁니다")
+        days = days[:max_days]
     got = []
     new_rows = []
     for d in days:
