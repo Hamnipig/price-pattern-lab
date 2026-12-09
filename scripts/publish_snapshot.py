@@ -39,7 +39,7 @@ def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True)
 
 
-def publish(data_dir, name="krx_marcap", repo=REPO_DEFAULT, fold=False, extra=None, log=print) -> dict:
+def publish(data_dir, name="krx_marcap", repo=REPO_DEFAULT, fold=False, extra=None, log=print, push_url=None) -> dict:
     """기준 파일을 snapshot 브랜치에 덮어써 올리고 manifest를 반환한다."""
     if repo.lower().endswith("price-pattern-lab"):
         raise SystemExit("공개 저장소에는 데이터를 올리지 않습니다.")
@@ -61,9 +61,11 @@ def publish(data_dir, name="krx_marcap", repo=REPO_DEFAULT, fold=False, extra=No
                     + (" + KRX OPEN API 보충분" if fold else "") +
                     "\n\nPrice Pattern Lab 웹 앱이 재시작 때 읽기 전용 토큰으로 받는다. 이 브랜치는 갱신 때마다 덮어쓴다.\n")
         git("init", "-q", "-b", BRANCH, cwd=work)
+        git("config", "user.name", os.environ.get("GIT_AUTHOR_NAME", "ppl-data bot"), cwd=work)
+        git("config", "user.email", os.environ.get("GIT_AUTHOR_EMAIL", "ppl-data-bot@users.noreply.github.com"), cwd=work)
         git("add", "-A", cwd=work)
         git("commit", "-q", "-m", f"{man['tag']} 기준 파일", cwd=work)
-        git("push", "-q", "-f", f"https://github.com/{repo}", f"{BRANCH}:{BRANCH}", cwd=work)
+        git("push", "-q", "-f", push_url or os.environ.get("PPL_PUSH_URL") or f"https://github.com/{repo}", f"{BRANCH}:{BRANCH}", cwd=work)
         log(f"올림: {repo}@{BRANCH} {man['tag']} ({sum(v['bytes'] for v in man['files'].values()) / 1e6:.0f}MB)")
         return man
     finally:

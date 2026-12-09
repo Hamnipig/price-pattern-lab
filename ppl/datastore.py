@@ -108,6 +108,17 @@ def fetch_snapshot(data_dir, name="krx_marcap", token=None, repo=None, log=print
         shutil.rmtree(work, ignore_errors=True)
 
 
+def remote_manifest(name="krx_marcap", token=None, repo=None, sess=None) -> dict:
+    """비공개 저장소 기준 파일의 manifest만 읽는다 (API 1건)."""
+    import requests
+    token = token or get_token()
+    sess = sess or requests.Session()
+    r = sess.get(f"{API}/repos/{repo or get_repo()}/contents/{name}/{MANIFEST}", params={"ref": BRANCH},
+                 headers=_headers(token, "application/vnd.github.raw+json"), timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
 def snapshot_info(path) -> dict | None:
     try:
         with open(os.path.join(path, "_snapshot.json"), encoding="utf-8") as f:

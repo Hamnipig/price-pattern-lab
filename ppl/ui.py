@@ -40,6 +40,42 @@ def _free_memory():
     gc.collect()
 
 
+def _auto_snapshot_refresh(data_dir, name) -> bool:
+    """비공개 저장소의 기준 파일이 새로 올라왔으면(매일 KRX 원본으로 다시 만듦) 받아서 바꾼다. 한 시간에 한 번 확인 (API 1건).
+    바꿨거나 확인 결과 최신이면 True — 그때는 KRX OPEN API 직접 보충을 하지 않는다."""
+    if name != "krx_marcap":
+        return False
+    from .datastore import fetch_snapshot, get_token, remote_manifest, snapshot_info
+    if not get_token():
+        return False
+    p = os.path.join(data_dir, name)
+    mark = os.path.join(p, "_snapshot_checked")
+    local = snapshot_info(p) or {}
+    try:
+        if os.path.exists(mark) and time.time() - os.path.getmtime(mark) < 3600:
+            return "KRX OPEN API" in str(local.get("source", ""))
+        man = remote_manifest(name)
+        open(mark, "w").close()
+        if man.get("tag") == local.get("tag"):
+            return "KRX OPEN API" in str(local.get("source", ""))
+        _free_memory()
+        from .data import release_memory
+        release_memory()
+        from .marcap import ensure_web_dataset
+        with st.spinner(f"새 기준 파일({man.get('end')}까지) 받는 중…"):
+            ensure_web_dataset(data_dir, name, refresh=True, log=lambda *a: None)
+        open(os.path.join(p, "_snapshot_checked"), "w").close()
+        st.toast(f"데이터를 {man.get('end')}까지로 갱신했습니다.")
+        return True
+    except Exception as e:
+        try:
+            open(mark, "w").close()
+        except OSError:
+            pass
+        st.warning(f"기준 파일 확인 실패({type(e).__name__}): {e}")
+        return False
+
+
 def _auto_krx_api(data_dir, name):
     """KRX OPEN API 인증키가 있으면, marcap에 아직 없는 최근 거래일을 한 시간에 한 번 확인해 덧붙인다."""
     if name not in ("krx_marcap", "kospi_marcap") or os.environ.get("PPL_AUTO_MARCAP", "1") == "0":
@@ -156,7 +192,8 @@ def sidebar_dataset():
             real = [n for n in names if n != "sample"]
             ss["dataset"] = "krx_marcap" if "krx_marcap" in names else (real or names)[0]
         ss["dataset"] = st.selectbox("사용할 데이터셋", names, index=names.index(ss["dataset"]))
-        _auto_krx_api(ss["data_dir"], ss["dataset"])
+        if not _auto_snapshot_refresh(ss["data_dir"], ss["dataset"]):
+            _auto_krx_api(ss["data_dir"], ss["dataset"])
         if ss["dataset"] == "sample":
             st.error("⚠️ 합성 샘플 데이터입니다 (가상 종목 180개, 실제 시장 아님). 결과를 투자 판단에 쓰지 마세요. "
                      "'데이터' 페이지에서 marcap 데이터셋을 만들고 위에서 krx_marcap을 고르세요.")
