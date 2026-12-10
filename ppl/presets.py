@@ -228,15 +228,41 @@ BUILTIN = {
 }
 
 
+REMOTE = {"error": None}          # 마지막 저장소 오류 (화면 경고용)
+
+
+def _remote():
+    from . import strategy_store as ss
+    return ss if ss.enabled() else None
+
+
+def _remote_try(fn, *a):
+    REMOTE["error"] = None
+    try:
+        return fn(*a)
+    except Exception as e:          # 네트워크·권한 오류는 서버 임시 저장으로 계속
+        REMOTE["error"] = f"{type(e).__name__}: {e}"
+        return None
+
+
 def list_user_strategies():
-    return sorted(os.path.splitext(os.path.basename(p))[0] for p in glob.glob(os.path.join(STRAT_DIR, "*.json")))
+    local = {os.path.splitext(os.path.basename(p))[0] for p in glob.glob(os.path.join(STRAT_DIR, "*.json"))}
+    rs = _remote()
+    if rs:
+        local |= set(_remote_try(rs.list_names) or [])
+    return sorted(local)
 
 
 def load_strategy(name, user=False):
-    """user=True: 저장한 전략 파일을 읽는다 (기본 프리셋과 이름이 같아도 파일 우선)."""
+    """user=True: 저장한 전략을 읽는다 (비공개 저장소 → 서버 임시 파일 순, 기본 프리셋과 이름이 같아도 저장본 우선)."""
     path = os.path.join(STRAT_DIR, f"{name}.json")
     if not user and name in BUILTIN:
         return BUILTIN[name]()
+    rs = _remote()
+    if user and rs:
+        spec = _remote_try(rs.load, name)
+        if spec is not None:
+            return merge_defaults(spec)
     if not os.path.isfile(path) and name in BUILTIN:
         return BUILTIN[name]()
     with open(path, encoding="utf-8") as f:
@@ -244,16 +270,21 @@ def load_strategy(name, user=False):
 
 
 def delete_strategy(name) -> bool:
-    """저장한 전략 파일을 지운다 (기본 제공 프리셋은 코드에 있어 지울 수 없음)."""
+    """저장한 전략을 지운다 (서버 임시 파일 + 비공개 저장소). 기본 제공 프리셋은 코드에 있어 지울 수 없음."""
     path = os.path.join(STRAT_DIR, f"{name}.json")
+    done = False
     if os.path.isfile(path):
         os.remove(path)
-        return True
-    return False
+        done = True
+    rs = _remote()
+    if rs:
+        done = bool(_remote_try(rs.delete, name)) or done
+    return done
 
 
 def save_strategy(spec, name=None):
-    """저장 후 실제 파일 이름을 돌려준다. 기본 프리셋과 같은 이름이면 '(수정본)'을 붙여 헷갈리지 않게 한다."""
+    """저장 후 실제 이름을 돌려준다. 기본 프리셋과 같은 이름이면 '(수정본)'을 붙인다.
+    서버 임시 파일에 쓰고, 토큰이 있으면 비공개 저장소에도 올린다 (실패 시 REMOTE['error'])."""
     os.makedirs(STRAT_DIR, exist_ok=True)
     name = (name or spec["name"]).strip()
     if name in BUILTIN:
@@ -262,6 +293,9 @@ def save_strategy(spec, name=None):
     safe = "".join(ch for ch in name if ch not in '\\/:*?"<>|').strip() or "strategy"
     with open(os.path.join(STRAT_DIR, f"{safe}.json"), "w", encoding="utf-8") as f:
         json.dump(spec, f, ensure_ascii=False, indent=2)
+    rs = _remote()
+    if rs:
+        _remote_try(rs.save, safe, spec)
     return safe
 
 

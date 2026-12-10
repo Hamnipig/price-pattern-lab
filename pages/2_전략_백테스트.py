@@ -30,8 +30,16 @@ with left:
     if c2.button("💾 전략 저장", width="stretch"):
         before = spec["name"]
         saved = save_strategy(spec)
+        from ppl.presets import REMOTE
+        from ppl import strategy_store
         msg = (f"기본 프리셋과 이름이 같아 '{saved}'(으)로 저장했습니다." if spec["name"] != before else f"'{saved}' 저장했습니다.") \
-            + f" 다시 쓸 때는 목록의 '[저장] {saved}'를 고르세요. 웹 서버가 재시작되면 저장한 전략이 사라질 수 있으니 중요한 전략은 JSON으로도 내려받아 두세요."
+            + f" 다시 쓸 때는 목록의 '[저장] {saved}'를 고르세요."
+        if strategy_store.enabled() and not REMOTE["error"]:
+            msg += f" 비공개 저장소({strategy_store.get_repo()})에 보관돼 서버가 재시작돼도 남습니다."
+        elif strategy_store.enabled():
+            msg += f" ⚠ 비공개 저장소에 올리지 못했습니다({REMOTE['error']}). 서버 재시작 때 사라질 수 있으니 JSON으로도 내려받아 두세요."
+        else:
+            msg += " 웹 서버가 재시작되면 사라질 수 있으니 중요한 전략은 JSON으로도 내려받아 두세요 (PPL_STRATEGY_TOKEN을 넣으면 영구 보관)."
         ss["_save_msg"] = msg
         set_spec(spec)
         st.rerun()

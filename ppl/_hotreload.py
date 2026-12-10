@@ -7,7 +7,7 @@ import os
 import sys
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
-_ORDER = ["data", "krx", "krx_api", "datastore", "marcap", "features", "strategy", "engine", "metrics", "analysis", "registry", "optimize",
+_ORDER = ["data", "krx", "krx_api", "datastore", "strategy_store", "marcap", "features", "strategy", "engine", "metrics", "analysis", "registry", "optimize",
           "presets", "insights", "live", "taa", "ui"]
 
 

@@ -514,10 +514,14 @@ def strategy_picker():
                  help="직접 저장한 전략([저장])만 지울 수 있습니다. 기본 제공 전략은 목록에서 빼려면 요청해 주세요(코드 수정)."):
         st.session_state["_del_pick"] = name
     if st.session_state.get("_del_pick") and st.session_state["_del_pick"] == name and user:
-        st.warning(f"저장한 전략 **{name}** 을(를) 지웁니다. 되돌릴 수 없습니다 (필요하면 먼저 불러와서 'JSON 내려받기'로 보관).")
+        st.warning(f"저장한 전략 **{name}** 을(를) 지웁니다. 비공개 저장소에 보관 중이면 저장소 이력에서만 복원할 수 있습니다 "
+                   "(필요하면 먼저 불러와서 'JSON 내려받기'로 보관).")
         d1, d2 = st.columns(2)
         if d1.button("삭제 확인", type="primary", width="stretch"):
             delete_strategy(name)
+            from .presets import REMOTE
+            if REMOTE["error"]:
+                st.session_state["_save_msg"] = f"⚠ 비공개 저장소에서 지우지 못했습니다({REMOTE['error']})."
             st.session_state.pop("_del_pick", None)
             st.session_state.pop("pick_strategy", None)
             st.toast(f"'{name}' 삭제됨")
