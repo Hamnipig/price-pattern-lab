@@ -102,7 +102,7 @@ def fetch_snapshot(data_dir, name="krx_marcap", token=None, repo=None, log=print
                 raise RuntimeError(f"{fn} 검증 실패 (sha256 불일치)")
         os.remove(os.path.join(work, MANIFEST))
         with open(os.path.join(work, "_snapshot.json"), "w", encoding="utf-8") as f:
-            info = {k: man.get(k) for k in ("tag", "end", "start", "n_days", "n_codes", "format", "source")}
+            info = {k: man.get(k) for k in ("tag", "end", "start", "n_days", "n_codes", "format", "source", "index", "published")}
             info["fingerprint"] = fingerprint(man)
             json.dump(info, f, ensure_ascii=False)
         p = os.path.join(data_dir, name)

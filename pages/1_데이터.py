@@ -80,12 +80,15 @@ st.subheader("기준 데이터 (비공개 저장소)")
 from ppl.datastore import get_repo, get_token, snapshot_info
 _snap = snapshot_info(os.path.join(st.session_state["data_dir"], "krx_marcap"))
 st.markdown(
-    "공개 marcap 저장소(FinanceData/marcap)가 **2026년 12월 GitHub에서 사라졌습니다**(404). 그 전에 marcap으로 만들어 둔 "
-    "krx_marcap 데이터셋(상장폐지 포함, 2015-12 ~)을 **비공개 저장소**에 기준 파일로 올려 두었고, 웹 앱은 저장 공간이 비었을 때"
-    "(재시작 직후)만 받습니다. 기준 파일 이후 거래일은 아래 KRX OPEN API로 채웁니다.")
+    "데이터 원천은 **한국거래소 KRX OPEN API**(유가증권·코스닥 일별매매정보, KOSPI·KOSDAQ 시리즈 지수)뿐입니다. "
+    "비공개 저장소의 GitHub Actions가 평일 아침마다 전날 자료를 받아 **원본 전체로 데이터셋을 다시 만들고**(상장폐지 포함, "
+    "권리변동 소급 수정주가) 기준 파일로 올립니다. 웹 앱은 재시작 때와 한 시간에 한 번 새 기준 파일이 있는지 확인해 받습니다. "
+    "2015-12 ~ 2026-12-01 원본은 예전 marcap 데이터와 전 항목 일치를 확인했습니다.")
 cc = st.columns([1, 2])
 cc[0].metric("읽기 토큰 (PPL_DATA_TOKEN)", "설정됨" if get_token() else "없음")
-cc[1].markdown((f"**지금 기준 파일:** {_snap.get('tag')} · {_snap.get('start')} ~ {_snap.get('end')} · {_snap.get('n_codes')}종목")
+cc[1].markdown((f"**지금 기준 파일:** {_snap.get('tag')} · {_snap.get('start')} ~ {_snap.get('end')} · {_snap.get('n_codes')}종목"
+                + (f"  \n원천: {_snap.get('source')}" if _snap.get('source') else "")
+                + (f"  \n지수: {_snap.get('index')}" if _snap.get('index') else ""))
                if _snap else "지금 데이터셋은 기준 파일에서 받은 것이 아닙니다.")
 if get_token():
     if st.button("비공개 저장소에서 최신 기준 파일 다시 받기 (krx_marcap)", width="stretch"):
@@ -111,7 +114,8 @@ else:
             "```toml\nPPL_DATA_TOKEN = \"github_pat_...\"\n```\n"
             "토큰은 저장소(GitHub 코드)에 넣지 마세요.")
 st.caption("웹(Streamlit Cloud)은 오래 접속이 없으면 잠들고 저장 공간이 초기화됩니다. 다시 열면 기준 파일을 자동으로 받습니다(1분 안팎). "
-           "지수는 시가총액 가중 대용지수(가격지수, 배당 미포함)라 벤치마크 수익률이 TR 지수보다 낮게 나옵니다.")
+           "국면 판정 지수는 KRX 코스피 200·코스닥 150, 벤치마크(BENCH)는 코스피 200 가격지수입니다. KRX OPEN API에 TR(배당 포함) 지수가 "
+           "없어 벤치마크 수익률이 TR보다 연 2%p 남짓 낮고, 그만큼 연 알파가 높게 나옵니다.")
 
 st.divider()
 st.subheader("KRX OPEN API로 최근 거래일 채우기 (공식·무료)")
@@ -120,8 +124,8 @@ _k = get_key()
 _prov = provisional_dates(os.path.join(st.session_state["data_dir"], "krx_marcap"))
 st.markdown(
     "한국거래소 **KRX OPEN API**(무료 인증키)는 전날 전 종목 시세(시가·고가·저가·종가·거래대금·시가총액)를 "
-    "**다음 날 오전 8시께** 제공합니다. 기준 파일 이후 거래일을 이것으로 채웁니다(등락률로 수정주가를 이어 붙임). "
-    "채운 날은 기준 파일을 새로 올릴 때 합쳐집니다.\n\n"
+    "**다음 날 오전 8시께** 제공합니다. 보통은 매일 갱신되는 기준 파일에 이미 들어 있어 여기서 채울 날이 없습니다. "
+    "기준 파일 갱신이 늦어졌을 때만 웹 앱이 직접 채웁니다(등락률로 수정주가를 이어 붙인 임시 자료).\n\n"
     "장 마감 직후(당일 16시~) 자료는 KRX 정보데이터시스템 로그인(KRX 회원 아이디·비밀번호)이 있어야 받을 수 있어 여기서는 쓰지 않습니다.")
 cc = st.columns([1, 2])
 cc[0].metric("인증키", "설정됨" if _k else "없음")
