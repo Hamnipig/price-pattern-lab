@@ -442,6 +442,28 @@ def strategy_editor(spec: dict, markets: list[str]):
                 st.warning(f"보유 기간 상한({int(_ts['days'])}일)이 추가매수 최소 보유일({int(py.get('min_days', 10))}일)보다 짧거나 같아 "
                            "추가매수가 거의 일어나지 않습니다.")
 
+        from .strategy import DEFAULT_INDEX_SHORT, INDEX_SHORT_CONFIRM
+        hs = spec.setdefault("index_short", dict(DEFAULT_INDEX_SHORT))
+        hs["on"] = st.checkbox("**지수 숏 (롱숏)** — 롱 노출이 일정 수준 아래로 줄면(모델이 약세로 판단) 다음 날부터 지수를 숏",
+                               bool(hs.get("on")), key=k("hs"),
+                               help="지수 선물·인버스 ETF처럼 매일 재조정되는 숏으로 계산. 롱 종목 비중은 그대로 두고 숏 손익만 더한다.")
+        if hs["on"]:
+            c = st.columns(4)
+            hs["below"] = float(c[0].number_input("롱 노출이 이보다 낮으면", 0.05, 1.0, float(hs.get("below", 0.3)), 0.05, key=k("hs_b")))
+            hs["size"] = float(c[1].number_input("숏 크기 (NAV 대비)", 0.05, 1.0, float(hs.get("size", 0.3)), 0.05, key=k("hs_s")))
+            opts = list(INDEX_SHORT_CONFIRM)
+            hs["confirm"] = c[2].selectbox("추가 조건", opts, opts.index(hs.get("confirm", "none")) if hs.get("confirm") in opts else 0,
+                                           format_func=INDEX_SHORT_CONFIRM.get, key=k("hs_c"))
+            hs["index"] = c[3].selectbox("숏 지수", ["KOSPI", "KOSDAQ"], 0 if hs.get("index", "KOSPI") == "KOSPI" else 1,
+                                         format_func={"KOSPI": "코스피 200", "KOSDAQ": "코스닥 150"}.get, key=k("hs_i"))
+            c2 = st.columns(2)
+            hs["fee_year"] = float(c2[0].number_input("숏 유지 비용 (연, 인버스 보수·선물 롤 근사)", 0.0, 0.05, float(hs.get("fee_year", 0.01)), 0.0025,
+                                                      format="%.4f", key=k("hs_f")))
+            hs["trade_cost"] = float(c2[1].number_input("숏 크기 변경 비용 (편도)", 0.0, 0.01, float(hs.get("trade_cost", 0.0005)), 0.0001,
+                                                        format="%.4f", key=k("hs_t")))
+            st.caption("검증 결과(Quality+보완, 2017~2026): 롱 노출 30% 미만인 날 다음 날 코스피 200 평균 수익은 연율 +0.6%로 거의 0이고, "
+                       "20·60일 뒤에는 오히려 반등했다. 숏을 붙이면 CAGR −0.6%p, MDD −1.4%p로 나빠졌다 (추세 조건을 붙여도 비슷).")
+
     with st.expander("⑦ 체결 · 비용 · 기간" + star("costs"), expanded=False):
         x, co, per = spec["execution"], spec["costs"], spec["period"]
         c = st.columns(3)

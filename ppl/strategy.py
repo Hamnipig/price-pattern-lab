@@ -130,6 +130,11 @@ DEFAULT_BREADTH = {"on": False, "kind": "trend", "fast": 20, "slow": 40, "ma_n":
                    "min_obs": 252, "exit_all": False, "trim": False}
 
 
+DEFAULT_INDEX_SHORT = {"on": False, "below": 0.30, "size": 0.30, "confirm": "none", "index": "KOSPI",
+                       "fee_year": 0.01, "trade_cost": 0.0005}
+INDEX_SHORT_CONFIRM = {"none": "추가 조건 없음", "ma200": "지수 < 200일선", "ma20_60": "지수 20일선 < 60일선", "ma60": "지수 < 60일선"}
+
+
 def default_spec(name="새 전략"):
     return {
         "name": name,
@@ -144,6 +149,7 @@ def default_spec(name="새 전략"):
         "sizing": {"method": "risk", "risk_per_trade": 0.0025, "stop_k": 2.5, "w_cap": 0.05, "w_equal": 0.02,
                    "atr_target": 0.005, "nav_pct": 0.04, "scale": 1.0},
         "pyramid": {"on": False, "min_days": 10, "lookback": 10, "use_high": True, "add_frac": 0.5, "max_adds": 1, "require_profit": False},
+        "index_short": dict(DEFAULT_INDEX_SHORT),
         "portfolio": {"max_pos": 30, "max_gross": 1.0, "kosdaq_cap": 0.4, "sector_max": 3, "pos_cap": 0.0},
         "execution": {"price": "O", "gap_max": 0.07, "limit": 0.295},
         "costs": {"commission": 0.00015, "tax_KOSPI": 0.0020, "tax_KOSDAQ": 0.0020,

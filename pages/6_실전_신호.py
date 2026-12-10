@@ -127,6 +127,14 @@ kpi(m[5], "시장 국면", [f"{k} <b style='color:{'#1a7f37' if v else '#cf222e'
 st.caption(f"신호 기준 {sm['asof']} 종가 → 주문 {sm['next_day']}(다음 거래일) {sm['exec_price']} · 진입 후보 {sm['n_cand']}개 중 "
            f"슬롯·한도 안에서 {sm['n_buy']}개 선택")
 
+if sm.get("short_next") is not None:
+    _acct = _parse_won(ss.get("live_acct_txt", ""))
+    _ixn = {"KOSPI": "코스피 200", "KOSDAQ": "코스닥 150"}.get(sm.get("short_index"), sm.get("short_index"))
+    _now, _nx = float(sm.get("short_now") or 0), float(sm["short_next"])
+    _act = "유지" if abs(_nx - _now) < 1e-9 else ("신규 숏" if _now == 0 else ("숏 청산" if _nx == 0 else "숏 크기 변경"))
+    st.info(f"**지수 숏 (롱숏)** — {_ixn}: 현재 {_now:.0%} → {sm['next_day']} {_nx:.0%} (**{_act}**, 계좌 기준 약 {_acct * _nx:,.0f}원). "
+            "지수 선물 또는 인버스 ETF로 실행합니다. 공모펀드는 파생상품 위험평가액 한도 안에서만 가능합니다.")
+
 watch = o.get("watch", pd.DataFrame())
 alerts = o.get("alerts", pd.DataFrame())
 t1, t2, t3, t4, t5, t6, t7 = st.tabs([f"🟢 매수 ({sm['n_buy']})", f"🔴 매도 ({sm['n_sell']})", f"➕ 추가매수 ({sm['n_add']})",

@@ -146,6 +146,17 @@ def preset_qpi_plus(kind="Quality"):
     return s
 
 
+def preset_qpi_ls(kind="Quality"):
+    """롱숏 시험안(2026-12-10): 보완안 + 롱 노출이 30% 아래로 내려간 다음 날부터 코스피 200을 NAV의 30% 숏.
+    검증(KRX 데이터 2017-01~2026-12): 낮은 노출일 다음 날 코스피 200 평균 수익은 연율 +0.6%로 거의 0이고,
+    20·60일 뒤 수익은 오히려 높음(반등) → 숏 손익 연 −0.15%, CAGR 28.8% → 28.2%, MDD −37.5% → −38.9%.
+    지수 추세 확인(200일선·60일선·20<60일선)을 붙여도 표본 내·외 모두 개선 없음. 비교용으로만 둔다."""
+    s = preset_qpi_plus(kind)
+    s["name"] = f"Jarvis v2 · {kind} + 보완 + 지수숏(롱숏 시험)"
+    s["index_short"].update(on=True, below=0.30, size=0.30, confirm="none", index="KOSPI", fee_year=0.01, trade_cost=0.0005)
+    return s
+
+
 def preset_rs_dip():
     """하락장 상대강도 리더 · 눌림매수 (대형·단기·보수).
     국면 필터 없이, 시장을 이기고 있는 대형주가 잠깐 눌릴 때(RSI2<10) 사서 3일선 회복·10일·ATR 손절로 빨리 나온다.
@@ -209,6 +220,7 @@ BUILTIN = {
     "Jarvis v2 · Quality + 보완": lambda: preset_qpi_plus("Quality"),
     "Jarvis v2 · Power + 보완": lambda: preset_qpi_plus("Power"),
     "Jarvis v2 · Impulse + 보완": lambda: preset_qpi_plus("Impulse"),
+    "Jarvis v2 · Quality + 보완 + 지수숏(롱숏 시험)": lambda: preset_qpi_ls("Quality"),
     "하락장 RS 리더 · 눌림매수 (대형·단기)": preset_rs_dip,
     "코스닥 중소형 RS 리더 · 눌림매수 (시총 1천억+)": preset_rs_dip_small,
 }

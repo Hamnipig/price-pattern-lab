@@ -133,3 +133,28 @@ def test_cap_floor_and_lottery_gate(fs):
     sig2 = build_signals(fs, s)
     big = fs.R.rolling(20, min_periods=1).max() > 0.15
     assert not (sig2.setup & big).any().any()
+
+
+def test_index_short_overlay_no_lookahead():
+    """롱숏: t일 노출로 판단한 숏은 t+1일 수익부터 반영, 꺼져 있으면 NAV 불변."""
+    import numpy as np
+    import pandas as pd
+    from ppl.data import make_sample_dataset
+    from ppl.engine import backtest, index_short_signal
+    from ppl.features import FeatureStore
+    from ppl.presets import preset_qpi_ls
+    from ppl.strategy import build_signals
+    ds = make_sample_dataset(n_kospi=40, n_kosdaq=0, start="2019-01-02", end="2021-12-31")
+    fs = FeatureStore(ds)
+    spec = preset_qpi_ls("Quality"); spec["period"].update(start="2019-06-03", is_end="2020-12-31")
+    sig = build_signals(fs, spec)
+    res_ls, _ = backtest(fs, sig, spec)
+    spec["index_short"]["on"] = False
+    res_l, _ = backtest(fs, sig, spec)
+    assert np.allclose(res_ls["nav_long"].values, res_l["nav"].values)
+    ix = ds.index["KOSPI"].reindex(res_l.index).ffill()
+    want = index_short_signal(res_l["gross"], ix, {"below": 0.3})
+    pos = (want.astype(float) * 0.3).shift(1).fillna(0)
+    assert np.allclose(res_ls["short"].values, pos.values)
+    r = res_l["nav"].pct_change().fillna(0) - pos * ix.pct_change().fillna(0) - pos * 0.01 / 252 - pos.diff().abs().fillna(pos) * 0.0005
+    assert np.allclose(res_ls["nav"].values, (res_l["nav"].iloc[0] * (1 + r).cumprod()).values)

@@ -28,6 +28,52 @@ class _Box:
     __hash__ = object.__hash__
 
 
+def index_short_signal(gross: pd.Series, ix: pd.Series, cfg) -> pd.Series:
+    """t일 종가 기준 '지수 숏을 걸 상태'인지 (bool). 롱 노출이 below 미만 & (선택) 지수 추세 확인."""
+    on = gross < float(cfg.get("below", 0.30))
+    c = cfg.get("confirm", "none")
+    if c == "ma200":
+        on &= ix < ix.rolling(200, min_periods=200).mean()
+    elif c == "ma60":
+        on &= ix < ix.rolling(60, min_periods=60).mean()
+    elif c == "ma20_60":
+        on &= ix.rolling(20, min_periods=20).mean() < ix.rolling(60, min_periods=60).mean()
+    return on.fillna(False)
+
+
+def _index_short_overlay(res, fs, spec):
+    """롱숏: 롱 노출이 낮은 날(모델이 약세로 판단해 주식을 줄인 날) 다음 날부터 지수를 NAV의 size만큼 숏한다.
+    지수 선물·인버스 ETF처럼 매일 재조정되는 숏으로 보고, 롱 계좌 일간 수익률에 −size × 지수 수익률을 더한다.
+    비용: 숏 금액에 연 fee_year(인버스 ETF 보수·선물 롤 근사)를 매일 나눠 부과, 숏 크기가 바뀐 만큼 trade_cost.
+    근사: 롱 종목 비중은 롱만의 NAV 기준으로 정해진 그대로 둔다 (숏 손익이 롱 매수 금액을 바꾸지는 않음)."""
+    cfg = spec.get("index_short") or {}
+    if not cfg.get("on") or not len(res):
+        return
+    ixs = fs.ds.index
+    col = cfg.get("index", "KOSPI")
+    if ixs is None or col not in ixs.columns:
+        res.attrs["index_short_error"] = f"지수 {col}이(가) 데이터셋에 없음"
+        return
+    ix = ixs[col].reindex(res.index).ffill()
+    size = float(cfg.get("size", 0.30))
+    want = index_short_signal(res["gross"], ix, cfg)
+    pos = (want.astype(float) * size).shift(1).fillna(0.0)          # t일 판단 → t+1일 숏 보유 (룩어헤드 없음)
+    ri = ix.pct_change().fillna(0.0)
+    trade = pos.diff().abs().fillna(pos.abs())
+    s_ret = -pos * ri - pos * float(cfg.get("fee_year", 0.01)) / 252 - trade * float(cfg.get("trade_cost", 0.0005))
+    r_long = res["nav"].pct_change().fillna(0.0)
+    nav0 = res["nav"].iloc[0]
+    res["nav_long"] = res["nav"].values
+    res["short"] = pos.values
+    res["short_ret"] = s_ret.values
+    res["nav"] = nav0 * (1 + r_long + s_ret).cumprod()
+    res.attrs.update(index_short=dict(cfg), short_days=float((pos > 0).mean()), short_pnl_year=float(s_ret.mean() * 252))
+    if "live" in res.attrs:
+        res.attrs["live"]["short_next"] = size if bool(want.iloc[-1]) else 0.0
+        res.attrs["live"]["short_now"] = float(pos.iloc[-1])
+        res.attrs["live"]["short_index"] = col
+
+
 def backtest(fs: FeatureStore, sig: Signals, spec, progress=None, live=False):
     """live=True: 마지막 날까지 신호 판정을 마치고, 다음 거래일 주문(매수·매도·추가매수)과 보유 현황을 res.attrs['live']에 담는다."""
     g = _backtest_iter(fs, sig, spec, progress, live, None)
@@ -355,4 +401,5 @@ def _backtest_iter(fs: FeatureStore, sig: Signals, spec, progress=None, live=Fal
         res.attrs["live"] = dict(asof=dates[d], nav=nav_prev, gross=gross_h[-1], gross_cap=cap,
                                  regime_on=bool(sig.regime.iloc[d].any()) if hasattr(sig.regime, "iloc") else True,
                                  positions=pos, buys=buys, cash=cash)
+    _index_short_overlay(res, fs, spec)
     return res, tr

@@ -74,6 +74,13 @@ with right:
                    f"100% 초과일 {full['100% 초과일']:.1%} · 평균노출 환산 CAGR {full['노출 환산 CAGR']:.1%} "
                    "(환산 CAGR = CAGR ÷ 평균 노출, 자금 효율 지표이지 실제 계좌 수익률이 아님)")
 
+    if "short" in res:
+        _sd = res.attrs.get("short_days", 0.0); _sp = res.attrs.get("short_pnl_year", 0.0)
+        _nl = res["nav_long"]; _yrs = max((res.index[-1] - res.index[0]).days / 365.25, 1e-9)
+        _cl = (_nl.iloc[-1] / _nl.iloc[0]) ** (1 / _yrs) - 1
+        st.caption(f"지수 숏 — 숏 보유일 {_sd:.0%} · 숏 손익 연 {_sp:+.2%}(비용 포함) · 숏 없는 롱만의 CAGR {_cl:.1%}. "
+                   "위 성과는 롱 + 지수 숏 합산입니다 (노출 그래프는 롱만).")
+
     t1, t2, t3, t5, t4 = st.tabs(["표본 내/외", "연도별", "거래 내역", "종목 기여", "실행 기록"])
     with t1:
         sp_st = split_stats(res, tr, bench, sp["period"].get("is_end"))

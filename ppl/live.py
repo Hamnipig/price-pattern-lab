@@ -143,7 +143,8 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
     summary = dict(asof=dates[d].date(), next_day=nxt.date(), exec_price="시가" if res.attrs["exec_price"] == "O" else "HLC3(일중 평균 근사)",
                    n_hold=len(L["positions"]), n_sell=len(sells), n_buy=len(buys), n_add=len(adds), n_cand=len(cands),
                    gross=L["gross"], gross_cap=L["gross_cap"], gross_after=gross_after, regime=reg,
-                   nav=float(res.nav.iloc[-1]), cagr_since_start=None, start=sp["period"]["start"])
+                   nav=float(res.nav.iloc[-1]), cagr_since_start=None, start=sp["period"]["start"],
+                   short_now=L.get("short_now"), short_next=L.get("short_next"), short_index=L.get("short_index"))
     return dict(summary=summary, buys=pd.DataFrame(buys), sells=pd.DataFrame(sells), adds=pd.DataFrame(adds),
                 holds=pd.DataFrame(holds), candidates=cands, watch=watch, alerts=alerts, res=res, trades=tr)
 
