@@ -45,7 +45,7 @@ def _auto_snapshot_refresh(data_dir, name) -> bool:
     바꿨거나 확인 결과 최신이면 True — 그때는 KRX OPEN API 직접 보충을 하지 않는다."""
     if name != "krx_marcap":
         return False
-    from .datastore import fetch_snapshot, get_token, remote_manifest, snapshot_info
+    from .datastore import fingerprint, get_token, remote_manifest, snapshot_info
     if not get_token():
         return False
     p = os.path.join(data_dir, name)
@@ -56,7 +56,7 @@ def _auto_snapshot_refresh(data_dir, name) -> bool:
             return "KRX OPEN API" in str(local.get("source", ""))
         man = remote_manifest(name)
         open(mark, "w").close()
-        if man.get("tag") == local.get("tag"):
+        if fingerprint(man) == local.get("fingerprint"):
             return "KRX OPEN API" in str(local.get("source", ""))
         _free_memory()
         from .data import release_memory

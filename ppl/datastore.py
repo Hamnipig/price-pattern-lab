@@ -47,6 +47,14 @@ def _headers(token, accept="application/vnd.github+json"):
     return {"Authorization": f"Bearer {token}", "Accept": accept, "X-GitHub-Api-Version": "2022-11-28"}
 
 
+def fingerprint(man: dict) -> str:
+    """기준 파일 내용 식별값: 파일별 sha256을 합친 해시 (같은 날짜로 다시 만들어 올려도 내용이 바뀌면 달라짐)."""
+    h = hashlib.sha256()
+    for fn in sorted(man.get("files", {})):
+        h.update(f"{fn}:{man['files'][fn].get('sha256')}".encode())
+    return h.hexdigest()[:16]
+
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -94,7 +102,9 @@ def fetch_snapshot(data_dir, name="krx_marcap", token=None, repo=None, log=print
                 raise RuntimeError(f"{fn} 검증 실패 (sha256 불일치)")
         os.remove(os.path.join(work, MANIFEST))
         with open(os.path.join(work, "_snapshot.json"), "w", encoding="utf-8") as f:
-            json.dump({k: man.get(k) for k in ("tag", "end", "start", "n_days", "n_codes", "format", "source")}, f, ensure_ascii=False)
+            info = {k: man.get(k) for k in ("tag", "end", "start", "n_days", "n_codes", "format", "source")}
+            info["fingerprint"] = fingerprint(man)
+            json.dump(info, f, ensure_ascii=False)
         p = os.path.join(data_dir, name)
         old = p + ".old"
         shutil.rmtree(old, ignore_errors=True)
