@@ -45,7 +45,9 @@ def main():
     latest = latest_raw_day(a.raw_dir)
     rep = {"원본 마지막 날": str(latest), "기존 기준 파일": {k: old.get(k) for k in ("tag", "end", "n_days", "n_codes", "source")}}
     from_krx = "KRX OPEN API" in str(old.get("source", ""))
-    if not a.force and from_krx and old.get("end") and str(latest) <= old["end"]:
+    has_idx = bool(glob.glob(os.path.join(a.raw_dir, "index-*.parquet")))
+    idx_ok = (not has_idx) or str(old.get("index", "")).startswith("KRX 시리즈")
+    if not a.force and from_krx and idx_ok and old.get("end") and str(latest) <= old["end"]:
         rep["결과"] = "건너뜀: 새 거래일 없음"
         print(json.dumps(rep, ensure_ascii=False)); return 0
     out = tempfile.mkdtemp()
@@ -65,7 +67,7 @@ def main():
         kw = {"repo": a.repo} if a.repo else {}
         man = publish(out, "krx_marcap", fold=False, extra={
             "published": str(dt.date.today()), "source": "KRX OPEN API 일별매매정보 원본(raw/)으로 전체 구축",
-            "events": info["events"]}, **kw)
+            "events": info["events"], "index": info["index"]}, **kw)
         rep["결과"] = f"올림: {man['tag']} ({man['start']} ~ {man['end']}, {man['n_days']}일, {man['n_codes']}종목)"
         print(json.dumps(rep, ensure_ascii=False)); return 0
     finally:
