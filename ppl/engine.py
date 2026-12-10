@@ -28,21 +28,41 @@ class _Box:
     __hash__ = object.__hash__
 
 
+def _index_rule(ix: pd.Series, rule: str) -> pd.Series:
+    ma = lambda n: ix.rolling(n, min_periods=n).mean()
+    down = lambda n: (ix < ma(n)) & (ma(n) < ma(n).shift(5))
+    if rule == "ma60_down":
+        return down(60)
+    if rule == "ma120_down":
+        return down(120)
+    if rule == "ma40_down":
+        return down(40)
+    if rule == "ma20_40_down":
+        return (ma(20) < ma(40)) & (ma(20) < ma(20).shift(1)) & (ma(40) < ma(40).shift(1))
+    if rule == "align_5_20_60":
+        return (ma(5) < ma(20)) & (ma(20) < ma(60)) & (ma(60) < ma(60).shift(5))
+    if rule == "ma200":
+        return ix < ma(200)
+    if rule == "ma60":
+        return ix < ma(60)
+    if rule == "ma20_60":
+        return ma(20) < ma(60)
+    return pd.Series(True, index=ix.index)
+
+
 def index_short_signal(gross: pd.Series, ix: pd.Series, cfg) -> pd.Series:
-    """t일 종가 기준 '지수 숏을 걸 상태'인지 (bool). 롱 노출이 below 미만 & (선택) 지수 추세 확인."""
-    on = gross < float(cfg.get("below", 0.30))
-    c = cfg.get("confirm", "none")
-    if c == "ma200":
-        on &= ix < ix.rolling(200, min_periods=200).mean()
-    elif c == "ma60":
-        on &= ix < ix.rolling(60, min_periods=60).mean()
-    elif c == "ma20_60":
-        on &= ix.rolling(20, min_periods=20).mean() < ix.rolling(60, min_periods=60).mean()
+    """t일 종가 기준 '지수 숏을 걸 상태'인지 (bool).
+    mode=trend: 지수 이평선 하락 추세(rule) & 롱 노출 ≥ min_exposure — 추세추종 중 들고 있는 롱의 하락을 헤지.
+    mode=low_exposure: 롱 노출 < below & (선택) confirm 추세 조건."""
+    if cfg.get("mode", "low_exposure") == "trend":
+        on = _index_rule(ix, cfg.get("rule", "ma60_down")) & (gross >= float(cfg.get("min_exposure", 0.5)))
+    else:
+        on = (gross < float(cfg.get("below", 0.30))) & _index_rule(ix, cfg.get("confirm", "none"))
     return on.fillna(False)
 
 
 def _index_short_overlay(res, fs, spec):
-    """롱숏: 롱 노출이 낮은 날(모델이 약세로 판단해 주식을 줄인 날) 다음 날부터 지수를 NAV의 size만큼 숏한다.
+    """롱숏: 조건(index_short_signal)을 만족한 날 다음 날부터 지수를 NAV의 size만큼 숏한다.
     지수 선물·인버스 ETF처럼 매일 재조정되는 숏으로 보고, 롱 계좌 일간 수익률에 −size × 지수 수익률을 더한다.
     비용: 숏 금액에 연 fee_year(인버스 ETF 보수·선물 롤 근사)를 매일 나눠 부과, 숏 크기가 바뀐 만큼 trade_cost.
     근사: 롱 종목 비중은 롱만의 NAV 기준으로 정해진 그대로 둔다 (숏 손익이 롱 매수 금액을 바꾸지는 않음)."""

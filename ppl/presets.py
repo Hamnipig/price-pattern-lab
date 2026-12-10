@@ -147,13 +147,15 @@ def preset_qpi_plus(kind="Quality"):
 
 
 def preset_qpi_ls(kind="Quality"):
-    """롱숏 시험안(2026-12-10): 보완안 + 롱 노출이 30% 아래로 내려간 다음 날부터 코스피 200을 NAV의 30% 숏.
-    검증(KRX 데이터 2017-01~2026-12): 낮은 노출일 다음 날 코스피 200 평균 수익은 연율 +0.6%로 거의 0이고,
-    20·60일 뒤 수익은 오히려 높음(반등) → 숏 손익 연 −0.15%, CAGR 28.8% → 28.2%, MDD −37.5% → −38.9%.
-    지수 추세 확인(200일선·60일선·20<60일선)을 붙여도 표본 내·외 모두 개선 없음. 비교용으로만 둔다."""
+    """롱숏(추세 헤지, 2026-12-10): 보완안 + 코스피 200이 60일선 아래이고 60일선이 하락 중이며 롱 노출이 50% 이상이면
+    다음 날부터 코스피 200을 NAV의 20% 숏 (지수 선물·인버스 ETF, 연 1% + 편도 0.05% 비용).
+    근거(KRX 데이터 2017-01~2026-12): 지수 이평선 하락만으로 숏하면 조건 중 다음 날 지수 수익이 오히려 +(반등)라 손해,
+    롱을 들고 있을 때로 한정하면 다음 날 지수 수익이 연율 −23%. 60일선 규칙은 노출 기준 30·50·70%, 크기 10·20·30%의
+    9개 조합 모두 표본 내·외 CAGR 개선(+0.1~+1.0%p), 이 설정: CAGR +0.5%p·MDD +0.5%p·Sharpe 0.912→0.925."""
     s = preset_qpi_plus(kind)
-    s["name"] = f"Jarvis v2 · {kind} + 보완 + 지수숏(롱숏 시험)"
-    s["index_short"].update(on=True, below=0.30, size=0.30, confirm="none", index="KOSPI", fee_year=0.01, trade_cost=0.0005)
+    s["name"] = f"Jarvis v2 · {kind} + 보완 + 지수숏(추세 헤지)"
+    s["index_short"].update(on=True, mode="trend", rule="ma60_down", min_exposure=0.50, size=0.20, index="KOSPI",
+                            fee_year=0.01, trade_cost=0.0005)
     return s
 
 
@@ -220,7 +222,7 @@ BUILTIN = {
     "Jarvis v2 · Quality + 보완": lambda: preset_qpi_plus("Quality"),
     "Jarvis v2 · Power + 보완": lambda: preset_qpi_plus("Power"),
     "Jarvis v2 · Impulse + 보완": lambda: preset_qpi_plus("Impulse"),
-    "Jarvis v2 · Quality + 보완 + 지수숏(롱숏 시험)": lambda: preset_qpi_ls("Quality"),
+    "Jarvis v2 · Quality + 보완 + 지수숏(추세 헤지)": lambda: preset_qpi_ls("Quality"),
     "하락장 RS 리더 · 눌림매수 (대형·단기)": preset_rs_dip,
     "코스닥 중소형 RS 리더 · 눌림매수 (시총 1천억+)": preset_rs_dip_small,
 }

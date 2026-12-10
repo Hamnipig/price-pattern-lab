@@ -130,9 +130,16 @@ DEFAULT_BREADTH = {"on": False, "kind": "trend", "fast": 20, "slow": 40, "ma_n":
                    "min_obs": 252, "exit_all": False, "trim": False}
 
 
-DEFAULT_INDEX_SHORT = {"on": False, "below": 0.30, "size": 0.30, "confirm": "none", "index": "KOSPI",
-                       "fee_year": 0.01, "trade_cost": 0.0005}
-INDEX_SHORT_CONFIRM = {"none": "추가 조건 없음", "ma200": "지수 < 200일선", "ma20_60": "지수 20일선 < 60일선", "ma60": "지수 < 60일선"}
+DEFAULT_INDEX_SHORT = {"on": False, "mode": "trend", "rule": "ma60_down", "min_exposure": 0.50, "below": 0.30, "confirm": "none",
+                       "size": 0.20, "index": "KOSPI", "fee_year": 0.01, "trade_cost": 0.0005}
+INDEX_SHORT_MODES = {"trend": "지수 이평선 하락 추세 (롱을 들고 있을 때 헤지)", "low_exposure": "롱 노출이 낮을 때 (모델 약세 판단)"}
+INDEX_SHORT_RULES = {"ma60_down": "지수 < 60일선 & 60일선 하락 (5일 전보다 낮음)",
+                     "ma120_down": "지수 < 120일선 & 120일선 하락",
+                     "ma40_down": "지수 < 40일선 & 40일선 하락",
+                     "ma20_40_down": "20일선 < 40일선 & 두 선 모두 하락 (모델 추세 조건의 반대)",
+                     "align_5_20_60": "5일 < 20일 < 60일선 역배열 & 60일선 하락",
+                     "ma200": "지수 < 200일선", "ma60": "지수 < 60일선", "ma20_60": "20일선 < 60일선", "none": "추가 조건 없음"}
+INDEX_SHORT_CONFIRM = {k: INDEX_SHORT_RULES[k] for k in ("none", "ma200", "ma20_60", "ma60")}
 
 
 def default_spec(name="새 전략"):

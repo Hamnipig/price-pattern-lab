@@ -151,10 +151,21 @@ def test_index_short_overlay_no_lookahead():
     res_ls, _ = backtest(fs, sig, spec)
     spec["index_short"]["on"] = False
     res_l, _ = backtest(fs, sig, spec)
+    assert spec["index_short"]["mode"] == "trend"
     assert np.allclose(res_ls["nav_long"].values, res_l["nav"].values)
     ix = ds.index["KOSPI"].reindex(res_l.index).ffill()
-    want = index_short_signal(res_l["gross"], ix, {"below": 0.3})
-    pos = (want.astype(float) * 0.3).shift(1).fillna(0)
+    want = index_short_signal(res_l["gross"], ix, spec["index_short"])
+    pos = (want.astype(float) * 0.2).shift(1).fillna(0)
     assert np.allclose(res_ls["short"].values, pos.values)
     r = res_l["nav"].pct_change().fillna(0) - pos * ix.pct_change().fillna(0) - pos * 0.01 / 252 - pos.diff().abs().fillna(pos) * 0.0005
     assert np.allclose(res_ls["nav"].values, (res_l["nav"].iloc[0] * (1 + r).cumprod()).values)
+
+
+def test_index_rule_ma60_down():
+    import pandas as pd
+    from ppl.engine import _index_rule
+    up = pd.Series(range(1, 301), dtype=float)
+    assert not _index_rule(up, "ma60_down").any()
+    dn = pd.Series(range(300, 0, -1), dtype=float)
+    r = _index_rule(dn, "ma60_down")
+    assert not r.iloc[:64].any() and r.iloc[70:].all()
