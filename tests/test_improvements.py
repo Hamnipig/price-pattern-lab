@@ -169,3 +169,13 @@ def test_index_rule_ma60_down():
     dn = pd.Series(range(300, 0, -1), dtype=float)
     r = _index_rule(dn, "ma60_down")
     assert not r.iloc[:64].any() and r.iloc[70:].all()
+
+
+def test_delete_user_strategy(tmp_path, monkeypatch):
+    from ppl import presets
+    monkeypatch.setattr(presets, "STRAT_DIR", str(tmp_path))
+    spec = presets.BUILTIN["v3 추세추종 (최종안)"](); spec["name"] = "내 전략"
+    presets.save_strategy(spec)
+    assert "내 전략" in presets.list_user_strategies()
+    assert presets.delete_strategy("내 전략") and "내 전략" not in presets.list_user_strategies()
+    assert not presets.delete_strategy("v3 추세추종 (최종안)")

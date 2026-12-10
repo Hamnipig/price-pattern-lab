@@ -10,7 +10,7 @@ import streamlit as st
 from .data import list_datasets, load_dataset, make_sample_dataset, save_dataset, DATA_DIR
 from .features import FeatureStore
 from .strategy import GATES, TRIGGERS, RANK_FACTORS, EXITS, MARKETS, default_spec, BREADTH_KINDS, DEFAULT_BREADTH
-from .presets import BUILTIN, list_user_strategies, load_strategy
+from .presets import BUILTIN, delete_strategy, list_user_strategies, load_strategy
 
 ACCENT = "#2f6fdf"
 GREY = "#8a8f98"
@@ -503,13 +503,28 @@ def strategy_editor(spec: dict, markets: list[str]):
 
 def strategy_picker():
     opts = list(BUILTIN) + [f"[저장] {n}" for n in list_user_strategies()]
-    c1, c2 = st.columns([3, 1])
+    c1, c2, c3 = st.columns([3, 1, 1])
     pick = c1.selectbox("불러올 전략", opts, key="pick_strategy")
+    user = pick.startswith("[저장] ")
+    name = pick[len("[저장] "):] if user else pick
     if c2.button("불러오기", width="stretch"):
-        user = pick.startswith("[저장] ")
-        name = pick[len("[저장] "):] if user else pick
         set_spec(load_strategy(name, user=user))
         st.rerun()
+    if c3.button("🗑 삭제", width="stretch", disabled=not user,
+                 help="직접 저장한 전략([저장])만 지울 수 있습니다. 기본 제공 전략은 목록에서 빼려면 요청해 주세요(코드 수정)."):
+        st.session_state["_del_pick"] = name
+    if st.session_state.get("_del_pick") and st.session_state["_del_pick"] == name and user:
+        st.warning(f"저장한 전략 **{name}** 을(를) 지웁니다. 되돌릴 수 없습니다 (필요하면 먼저 불러와서 'JSON 내려받기'로 보관).")
+        d1, d2 = st.columns(2)
+        if d1.button("삭제 확인", type="primary", width="stretch"):
+            delete_strategy(name)
+            st.session_state.pop("_del_pick", None)
+            st.session_state.pop("pick_strategy", None)
+            st.toast(f"'{name}' 삭제됨")
+            st.rerun()
+        if d2.button("취소", width="stretch"):
+            st.session_state.pop("_del_pick", None)
+            st.rerun()
 
 
 # ---------------------------------------------------------------- 출력

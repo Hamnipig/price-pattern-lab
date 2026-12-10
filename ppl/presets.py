@@ -243,6 +243,15 @@ def load_strategy(name, user=False):
         return merge_defaults(json.load(f))
 
 
+def delete_strategy(name) -> bool:
+    """저장한 전략 파일을 지운다 (기본 제공 프리셋은 코드에 있어 지울 수 없음)."""
+    path = os.path.join(STRAT_DIR, f"{name}.json")
+    if os.path.isfile(path):
+        os.remove(path)
+        return True
+    return False
+
+
 def save_strategy(spec, name=None):
     """저장 후 실제 파일 이름을 돌려준다. 기본 프리셋과 같은 이름이면 '(수정본)'을 붙여 헷갈리지 않게 한다."""
     os.makedirs(STRAT_DIR, exist_ok=True)
