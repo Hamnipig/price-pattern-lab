@@ -29,7 +29,7 @@ c[0].markdown(f"**데이터 기준일: {last.date()}** (오늘 {today.date()}) �
 from ppl.krx_api import get_key, provisional_dates
 prov = provisional_dates(os.path.join(ss["data_dir"], ss["dataset"]))
 if prov:
-    c[0].info(f"{', '.join(prov)} 자료는 **KRX OPEN API 임시 자료**입니다 (marcap에 올라오면 그 값으로 바뀝니다).")
+    c[0].info(f"{', '.join(prov)} 자료는 **KRX OPEN API 임시 자료**입니다 (다음 기준 파일 갱신 때 정식 자료로 바뀝니다).")
 if lag > 0:
     hint = ("KRX OPEN API는 전날 자료를 보통 다음 날 오전 8시께 올립니다." if get_key() else
             "'데이터' 페이지에서 KRX OPEN API 인증키를 넣으면 전날 자료를 다음 날 아침에 채울 수 있습니다.")
