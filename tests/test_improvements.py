@@ -179,3 +179,22 @@ def test_delete_user_strategy(tmp_path, monkeypatch):
     assert "내 전략" in presets.list_user_strategies()
     assert presets.delete_strategy("내 전략") and "내 전략" not in presets.list_user_strategies()
     assert not presets.delete_strategy("v3 추세추종 (최종안)")
+
+
+def test_bottom_alert4_no_lookahead_and_rule():
+    """④ 20일선 돌파 후 추세 지속: 미래 데이터를 잘라도 과거 판정이 같고, 판정일엔 5일 전 돌파·6일 연속 20일선 위."""
+    import dataclasses
+    from ppl.data import make_sample_dataset
+    from ppl.features import FeatureStore
+    ds = make_sample_dataset(n_kospi=60, n_kosdaq=20, start="2018-01-02", end="2021-12-31")
+    full = FeatureStore(ds).bottom_alert()
+    cut = ds.C.index[700]
+    tr = lambda x: x.loc[:cut] if isinstance(x, pd.DataFrame) and isinstance(x.index, pd.DatetimeIndex) else x
+    ds2 = dataclasses.replace(ds, **{f.name: tr(getattr(ds, f.name)) for f in dataclasses.fields(ds) if f.name != "name"})
+    part = FeatureStore(ds2).bottom_alert()
+    assert (full.loc[:cut].values == part.values).all()
+    C = ds.C; ma20 = C.rolling(20).mean(); above = C > ma20
+    hits = np.argwhere((full == 4).values)
+    for i, j in hits[:50]:
+        assert above.iloc[i - 5:i + 1, j].all() and not above.iloc[i - 6, j]
+        assert C.iloc[i, j] / ma20.iloc[i, j] - 1 <= 0.10 + 1e-6

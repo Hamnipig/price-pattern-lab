@@ -76,7 +76,11 @@ class FeatureStore:
     def bottom_alert(self):
         """바닥 반등 알림 (2026-12 검토용). 1=급락 뒤 거래량 동반 급반등, 2=크게 밀린 뒤 50일선 회복,
         3=하락 추세 뒤 20일선 돌파·안착(직전 20일 중 15일 이상 20일선 아래 & 60일선 하락 중 → 20일선 상향 돌파 →
-          돌파일 포함 3일 연속 20일선 위 & 20일선 5일 전보다 상승 & 5일 평균 거래대금 ≥ 60일 평균 × 1.2), 0=없음.
+          돌파일 포함 3일 연속 20일선 위 & 20일선 5일 전보다 상승 & 5일 평균 거래대금 ≥ 60일 평균 × 1.2),
+        4=20일선 돌파 후 추세 지속·초기(바닥권 돌파: 직전 20일 중 12일 이상 20일선 아래 & 52주 고점 대비 −20% 이하 →
+          5거래일 전 20일선 상향 돌파 → 돌파일부터 6일 연속 20일선 위 & 20일선 5일 전보다 상승 & 돌파일 종가보다 위 &
+          최근 6일 최고 종가의 97% 이상 & 20일선 대비 이격 10% 이하(초기) & 시장 대비 5일 초과수익 > 0 &
+          10일 평균 거래대금 ≥ 60일 평균 × 1.2), 0=없음.
         실데이터 점검: 알림 종목은 이후 60일 수익률 중앙값이 낮고 −20% 손실 확률이 높다 → 매수 신호가 아니라 '재료 확인' 목록."""
         def f():
             f32 = lambda x: x.astype("float32", copy=False)
@@ -102,13 +106,29 @@ class FeatureStore:
             vol2 = (TV.rolling(5).mean() >= 1.2 * TV.rolling(60).mean()).values
             del TV
             s3 = (cross_ok & held & (ma20 > ma20.shift(5))).values & vol2
-            del ma20, ma60, above, cross, down_before, cross_ok, held
-            return pd.DataFrame(np.where(s1, 1, np.where(s2, 2, np.where(s3, 3, 0))).astype("int8"), index=C.index, columns=C.columns)
+            del down_before, cross_ok, held
+            # 4: 20일선 돌파 후 추세 지속(초기) — 돌파 5거래일 뒤에 판정
+            k = 5
+            dd = C / f32(self.ds.H).rolling(252, min_periods=200).max() - 1
+            pre = ((~above).astype("float32").shift(1).rolling(20).sum() >= 12) & (dd <= -0.20)
+            del dd
+            c4 = (cross & pre).shift(k, fill_value=False)
+            c4 &= above.astype("float32").rolling(k + 1).sum() >= k + 1
+            c4 &= (ma20 > ma20.shift(5)) & (C > C.shift(k)) & (C >= 0.97 * C.rolling(k + 1).max())
+            c4 &= (C / ma20 - 1) <= 0.10
+            c4 &= f32(self.excess_ret(5)) > 0
+            TV = f32(self.ds.TV)
+            vol4 = (TV.rolling(10).mean() >= 1.2 * TV.rolling(60).mean()).values
+            del TV
+            s4 = c4.values & vol4
+            del ma20, ma60, above, cross, pre, c4
+            return pd.DataFrame(np.where(s1, 1, np.where(s2, 2, np.where(s3, 3, np.where(s4, 4, 0)))).astype("int8"),
+                                index=C.index, columns=C.columns)
         return self._get("bottom_alert", f)
 
     def bottom_alert_recent(self, n=60):
         """최근 n거래일 안에 바닥 반등 알림이 있었는지."""
-        # 경고·제외 관문은 검증한 1·2번 알림만 쓴다 (3번 20일선 돌파·안착은 검토 목록 전용)
+        # 경고·제외 관문은 검증한 1·2번 알림만 쓴다 (3·4번 20일선 돌파 계열은 검토 목록 전용)
         return self._get(("bottom_alert_recent", n),
                          lambda: self.bottom_alert().isin([1, 2]).astype("float32").rolling(n, min_periods=1).max().fillna(0) > 0)
 
