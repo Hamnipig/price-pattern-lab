@@ -28,6 +28,9 @@ def _rule_reasons(fs, spec, sig, d, ticker):
     return ", ".join(out) or "청산 규칙"
 
 
+ALERT_MIN_CAP = 1000   # 바닥 반등 알림 최소 시가총액(억원)
+
+
 def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None):
     """반환: dict(summary, buys, sells, adds, holds, candidates). account(원)를 주면 주문 금액·대략 수량을 붙인다.
     asof: 이 날짜 종가 기준으로 계산 (기본: 데이터 마지막 날). 과거 날짜로 넣으면 그날 냈을 주문을 재현한다."""
@@ -97,13 +100,15 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
                           "거래대금/20일평균": tvr[cand].values, "⚠ 60일 내 바닥 알림": ba_rec[cand].values,
                           "상태": ["매수" if t in picked else ("보유 중" if t in held else "슬롯·한도 초과") for t in cand]})
     cands = cands.sort_values("순위 점수", ascending=False).reset_index(drop=True)
-    # 바닥 반등 알림 (검토 대상): 최근 5거래일 안에 새로 뜬 알림, 전략 유니버스와 무관하게 거래대금 10억+ 보통주
+    # 바닥 반등 알림 (검토 대상): 최근 5거래일 안에 새로 뜬 알림, 전략 유니버스와 무관하게 거래대금 10억+·시가총액 1,000억+ 보통주
     lo = max(0, d - 4)
     win = ba.iloc[lo:d + 1]
     ic = fs.is_common
     elig = (fs.tvma(20).iloc[d] >= 10) & (ic.iloc[d] if isinstance(ic, pd.DataFrame) else ic) & (C >= 1000)
     if fs.ds.admin is not None:
         elig &= ~fs.ds.admin.iloc[d].fillna(False).astype(bool)
+    if cap is not None:
+        elig &= cap.reindex(elig.index) >= ALERT_MIN_CAP
     hit = [t for t in win.columns[(win > 0).any().values] if elig.get(t, False)]
     alerts = pd.DataFrame()
     if hit:
