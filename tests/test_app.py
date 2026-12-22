@@ -117,3 +117,17 @@ def test_editor_highlights(sample_dir, monkeypatch):
     labels = [e.label for e in at.expander]
     assert any(l.startswith("★ 핵심 조건") for l in labels) and any("① 유니버스" in l and "★★" in l for l in labels)
     assert any("★★ 핵심" in c.label for c in at.checkbox)
+
+
+def test_regime_combo_page(sample_dir, monkeypatch):
+    """계좌 결합에서 '국면에 따라 비중 바꾸기'를 켜고 실행."""
+    monkeypatch.chdir(ROOT)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "5_강건성_계좌결합.py"), default_timeout=600)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    at.toggle(key="cw_reg").set_value(True).run()
+    at.number_input(key="cwd.Jarvis v2 · Quality").set_value(0.0).run()
+    [b for b in at.button if "계좌 결합 실행" in b.label][0].click().run()
+    assert not at.exception, at.exception
+    cb = at.session_state["combo"]
+    assert cb["reg"] is not None and "국면" in cb["comb"].columns

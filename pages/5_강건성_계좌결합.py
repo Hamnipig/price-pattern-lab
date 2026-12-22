@@ -10,7 +10,7 @@ from ppl.strategy import build_signals
 from ppl.engine import backtest, backtest_joint
 from ppl.metrics import perf_stats
 from ppl.presets import BUILTIN, list_user_strategies, load_strategy
-from ppl.analysis import target_exposure, stress_tests, combine_accounts, combined_exposure
+from ppl.analysis import target_exposure, stress_tests, combine_accounts, combined_exposure, index_regime, combine_accounts_regime
 
 st.set_page_config(page_title="강건성 · 계좌 결합 · Price Pattern Lab", page_icon="🛡️", layout="wide")
 init_state()
@@ -93,6 +93,26 @@ with tab3:
                 for sfx in ("", " + 피라미딩", " + 보완")}
         for col, p in zip(cols, picks):
             wts[p] = col.number_input(f"비중: {p}", 0.0, 1.0, float(dflt.get(p, round(1 / len(picks), 2))), 0.05, key=f"cw.{p}")
+        use_reg = st.toggle("국면에 따라 비중 바꾸기", False, key="cw_reg",
+                            help="지수가 N일선 위(상승 국면)면 위 비중, 아래(하락 국면)면 아래 '하락 국면 비중'으로 재배분합니다. "
+                                 "비중 합이 1보다 작으면 나머지는 현금으로 둡니다.")
+        wts_dn, rg = {}, {}
+        if use_reg:
+            st.caption("위 비중 = **상승 국면 비중**. 아래에 하락 국면 비중을 넣으세요 (합이 1 미만이면 나머지 현금).")
+            cols = st.columns(len(picks))
+            for col, p in zip(cols, picks):
+                wts_dn[p] = col.number_input(f"하락 국면: {p}", 0.0, 1.0, float(wts[p]), 0.05, key=f"cwd.{p}")
+            rc = st.columns(5)
+            _ixn = {"KOSPI": "코스피 200", "KOSDAQ": "코스닥 150", "BENCH": "벤치마크"}
+            _keys = [k for k in ("KOSPI", "KOSDAQ", "BENCH") if k in fs.ds.index.columns]
+            rg["index"] = rc[0].selectbox("국면 기준 지수", _keys, format_func=lambda k: _ixn.get(k, k), key="cw_ix")
+            rg["ma"] = int(rc[1].number_input("이평선(일)", 20, 300, 120, 10, key="cw_ma"))
+            rg["confirm"] = int(rc[2].number_input("확인 일수", 1, 20, 1, 1, key="cw_cf",
+                                                   help="지수가 며칠 연속 이평선 반대편에 있어야 국면이 바뀌는지. 늘리면 잦은 전환이 줄고 반응은 늦어집니다."))
+            rg["on_change"] = rc[3].radio("전환 시점", [False, True], key="cw_oc",
+                                          format_func=lambda x: "국면 바뀐 다음 날 바로" if x else "재배분 주기 말에만",
+                                          help="'다음 날 바로'는 반응이 빠르지만 전환이 잦아 비용이 커집니다. 실데이터에서는 월말 판정이 더 나았습니다.")
+            rg["cost"] = rc[4].number_input("재배분 비용(옮긴 금액 대비 %)", 0.0, 2.0, 0.30, 0.05, key="cw_cost") / 100
         c = st.columns(4)
         reb = c[0].selectbox("재배분 주기", ["YE", "QE", "ME", None],
                              format_func=lambda x: {"YE": "연 1회", "QE": "분기", "ME": "월", None: "재배분 없음"}[x])
@@ -143,12 +163,25 @@ with tab3:
                 navs[p], gross[p] = r.nav, r.gross
                 single[p] = perf_stats(r.nav, bench, t, r.gross)
             bar.empty()
-            comb = combine_accounts(navs, wts, rebalance=reb)
-            g = sum(gross[k].reindex(comb.index).ffill() * comb[f"비중:{k}"].shift(1).fillna(comb[f"비중:{k}"].iloc[0])
-                    for k in navs if f"비중:{k}" in comb)
-            single["결합 계좌"] = perf_stats(comb.nav, bench, None, g)
-            ce = combined_exposure(results, comb)
-            ss["combo"] = {"comb": comb, "navs": navs, "single": single, "gross": g, "ce": ce, "nodup": nodup}
+            def _gross(cm):
+                return sum(gross[k].reindex(cm.index).ffill().fillna(0) * cm[f"비중:{k}"].shift(1).fillna(cm[f"비중:{k}"].iloc[0])
+                           for k in navs if f"비중:{k}" in cm)
+            reg_info = None
+            if use_reg:
+                ix = fs.ds.index[rg["index"]].dropna()
+                regime = index_regime(ix, rg["ma"], rg["confirm"])
+                comb = combine_accounts_regime(navs, wts, wts_dn, regime, rebalance=reb, on_change=rg["on_change"], cost=rg["cost"])
+                fixed = combine_accounts(navs, wts, rebalance=reb)
+                single["고정 비중(상승 국면 비중 그대로)"] = perf_stats(fixed.nav, bench, None, _gross(fixed))
+                yrs = max((comb.index[-1] - comb.index[0]).days / 365.25, 1e-9)
+                reg_info = dict(cfg=rg, down=1 - comb["국면"].mean(), n_sw=int(comb["전환"].sum()),
+                                cost_yr=float(comb["재배분비용"].sum()) / yrs)
+            else:
+                comb = combine_accounts(navs, wts, rebalance=reb)
+            g = _gross(comb)
+            single["국면별 결합 계좌" if use_reg else "결합 계좌"] = perf_stats(comb.nav, bench, None, g)
+            ce = combined_exposure({k: v for k, v in results.items() if f"비중:{k}" in comb}, comb)
+            ss["combo"] = {"comb": comb, "navs": navs, "single": single, "gross": g, "ce": ce, "nodup": nodup, "reg": reg_info}
     cb = ss.get("combo")
     if cb:
         st.dataframe(stats_table(cb["single"]), width="stretch")
@@ -159,7 +192,25 @@ with tab3:
         corr = rets.corr()
         c[1].plotly_chart(px.imshow(corr, text_auto=".2f", color_continuous_scale="Blues", zmin=0, zmax=1,
                                     title="일간 수익률 상관").update_layout(height=420), width="stretch")
-        st.caption("결합 노출 = 각 계좌 노출 × 그 계좌의 전일 비중 합. 재배분 거래비용은 반영하지 않았습니다 (연 1회 기준 영향 작음).")
+        ri = cb.get("reg")
+        if ri:
+            cf = ri["cfg"]
+            m = st.columns(4)
+            m[0].metric("하락 국면 비율", f"{ri['down']:.0%}")
+            m[1].metric("국면 전환 횟수", f"{ri['n_sw']}회")
+            m[2].metric("재배분 비용 (연평균)", f"{ri['cost_yr']:.2%}")
+            _nm = {"KOSPI": "코스피200", "KOSDAQ": "코스닥150"}.get(cf["index"], cf["index"])
+            m[3].metric("국면 기준", f"{_nm} {cf['ma']}일선")
+            wcols = [c for c in cb["comb"].columns if c.startswith("비중:")]
+            wdf = cb["comb"][wcols].rename(columns=lambda c: c.replace("비중:", ""))
+            st.plotly_chart(px.area(wdf, title="계좌별 비중 추이 (국면 전환 반영)").update_layout(height=320, yaxis_tickformat=".0%",
+                            legend_title=None), width="stretch")
+            st.caption("t일 종가로 국면을 판정하고 t+1일 종가에 재배분합니다(미래 참조 없음). 재배분은 각 계좌 안 종목을 비율대로 "
+                       "사고판다고 보고, 옮긴 금액 × 재배분 비용을 뺍니다. 비교용 '고정 비중'은 상승 국면 비중으로 계속 운용한 결과입니다(재배분 비용 미반영). "
+                       "실데이터 점검(2017~2026, 코스피200 120일선, 월말 판정): 상승=Q+보완(시장 국면 필터 120일선을 켠 버전) 100% / 하락=코스닥 RS 50%·하락장 RS 50%는 "
+                       "CAGR 36.8%·Sharpe 1.18로 그 Q+보완 단독 34.0%·1.12보다 나았지만, '다음 날 바로' 전환은 전환 81회·비용이 커져 더 나빴습니다. "
+                       "4거래일 급락(2026-02-26~03-04) 같은 위험은 국면 전환으로 막지 못합니다.")
+        st.caption("결합 노출 = 각 계좌 노출 × 그 계좌의 전일 비중 합. 고정 비중 결합의 재배분 거래비용은 반영하지 않았습니다 (연 1회 기준 영향 작음).")
         ce = cb.get("ce")
         if ce is not None:
             st.markdown("**결합 기준 종목 집중도** — 계좌를 나눠도 같은 종목을 여러 계좌가 들면 합산 비중이 커집니다. "

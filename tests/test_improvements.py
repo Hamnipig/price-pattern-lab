@@ -198,3 +198,24 @@ def test_bottom_alert4_no_lookahead_and_rule():
     for i, j in hits[:50]:
         assert above.iloc[i - 5:i + 1, j].all() and not above.iloc[i - 6, j]
         assert C.iloc[i, j] / ma20.iloc[i, j] - 1 <= 0.10 + 1e-6
+
+
+def test_index_regime_confirm_and_regime_combine():
+    from ppl.analysis import index_regime, combine_accounts_regime, combine_accounts
+    idx = pd.bdate_range("2020-01-01", periods=400)
+    ix = pd.Series(np.r_[np.linspace(100, 200, 200), np.linspace(200, 120, 100), np.linspace(120, 220, 100)], index=idx)
+    r1, r5 = index_regime(ix, 50, 1), index_regime(ix, 50, 5)
+    assert r1.iloc[:60].all() and not r1.iloc[260] and r1.iloc[-1]
+    f1, f5 = r1.idxmin(), r5.idxmin()                    # 첫 하락 전환일: 확인 일수만큼 늦다
+    assert (f5 - f1).days >= 4
+    # 미래 참조 없음: t일 국면은 t+1일 비중에 반영
+    rng = np.random.default_rng(0)
+    a = pd.Series(np.cumprod(1 + rng.normal(0.001, 0.01, 400)), index=idx)
+    b = pd.Series(np.cumprod(1 + rng.normal(0.0, 0.005, 400)), index=idx)
+    c = combine_accounts_regime({"a": a, "b": b}, {"a": 1}, {"b": 0.5}, r1, rebalance=None, on_change=True, cost=0)
+    sw = c.index[c["전환"]][0]
+    assert sw == r1.index[r1.values != r1.shift(1, fill_value=True).values][0] + pd.offsets.BDay(1)
+    assert abs(c.loc[sw, "비중:b"] - 0.5) < 1e-9 and abs(c.loc[sw, "비중:현금"] - 0.5) < 1e-9
+    # 국면과 무관하게 같은 비중이면 기존 결합과 같다
+    s = combine_accounts_regime({"a": a, "b": b}, {"a": .6, "b": .4}, {"a": .6, "b": .4}, r1, rebalance="ME", on_change=False, cost=0)
+    assert np.allclose(s["nav"].values, combine_accounts({"a": a, "b": b}, {"a": .6, "b": .4}, "ME")["nav"].values)

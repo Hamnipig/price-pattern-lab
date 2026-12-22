@@ -155,6 +155,66 @@ def combine_accounts(navs: dict[str, pd.Series], weights: dict[str, float], reba
     return res
 
 
+def index_regime(ix: pd.Series, ma: int = 120, confirm: int = 1) -> pd.Series:
+    """지수 국면: True=상승(지수 > ma일선), False=하락. confirm일 연속으로 반대편에 있어야 국면이 바뀐다(잦은 전환 방지).
+    t일 값은 t일 종가까지만 쓴다. 이평선이 아직 없는 초기에는 상승으로 둔다."""
+    ix = ix.astype(float)
+    raw = (ix > ix.rolling(int(ma), min_periods=int(ma)).mean()).where(ix.rolling(int(ma)).mean().notna())
+    state, run, out = True, 0, []
+    for v in raw.values:
+        if v != v:                                   # NaN
+            out.append(state); continue
+        v = bool(v)
+        run = run + 1 if v != state else 0
+        if run >= max(1, int(confirm)):
+            state, run = v, 0
+        out.append(state)
+    return pd.Series(out, index=ix.index, dtype=bool)
+
+
+def combine_accounts_regime(navs: dict[str, pd.Series], w_up: dict[str, float], w_down: dict[str, float],
+                            regime: pd.Series, rebalance="ME", on_change=True, cost=0.003) -> pd.DataFrame:
+    """국면에 따라 목표 비중이 바뀌는 독립 계좌 결합.
+    - regime: True=상승 국면(w_up), False=하락 국면(w_down). t일 종가로 판정한 국면은 t+1일 종가에 재배분(미래 참조 없음).
+    - 재배분 시점: rebalance 주기 말(YE·QE·ME, None=없음) + on_change면 국면이 바뀐 다음 날.
+    - 비중 합이 1보다 작으면 나머지는 현금(수익 0), 1보다 크면 1로 정규화.
+    - 재배분 비용 = 옮긴 금액 × cost (계좌 안 종목을 비율대로 사고판다고 가정)."""
+    names = [k for k in navs if (w_up.get(k, 0) > 0 or w_down.get(k, 0) > 0)]
+    df = pd.DataFrame({k: navs[k] for k in names}).dropna(how="all").ffill()
+    df = df.loc[df.notna().all(axis=1)]
+    r = df.pct_change().fillna(0.0)
+    def tgt(w):
+        a = np.array([max(0.0, float(w.get(k, 0))) for k in names])
+        return a / a.sum() if a.sum() > 1 else a
+    W = {True: tgt(w_up), False: tgt(w_down)}
+    reg = regime.reindex(r.index).ffill().fillna(True).astype(bool)
+    use = reg.shift(1).fillna(reg.iloc[0]).astype(bool)          # 어제 종가 국면 → 오늘 종가에 실행
+    cur = bool(use.iloc[0])
+    v = W[cur].copy(); cash = 1.0 - v.sum()
+    out, sleeves, regs, costs, sw = [], [], [], [], []
+    for i, (dt, row) in enumerate(r.iterrows()):
+        v = v * (1 + row.values)
+        tot = v.sum() + cash
+        st_ = bool(use.iloc[i])
+        changed = st_ != cur
+        do = bool((on_change and changed) or (rebalance and _period_end(dt, r.index, rebalance)))
+        c = 0.0
+        if do:
+            t = W[st_]
+            c = cost * float(np.abs(t * tot - v).sum())
+            tot -= c
+            v = t * tot; cash = tot - v.sum()
+            cur = st_
+        out.append(tot); sleeves.append(v / tot); regs.append(st_); costs.append(c / (tot + c)); sw.append(do and changed)
+    res = pd.DataFrame({"nav": out}, index=r.index)
+    res[[f"비중:{k}" for k in names]] = np.array(sleeves)
+    res["비중:현금"] = 1 - np.array(sleeves).sum(axis=1)
+    res["국면"] = regs
+    res["재배분비용"] = costs
+    res["전환"] = sw
+    return res
+
+
 def _period_end(dt, idx, freq):
     """dt가 해당 주기의 마지막 거래일인지."""
     pos = idx.get_loc(dt)
