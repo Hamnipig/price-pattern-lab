@@ -4,10 +4,11 @@ import copy
 import io
 import os
 import re
+import numpy as np
 import pandas as pd
 import streamlit as st
 from ppl.ui import init_state, require_store, strategy_picker, set_spec, _free_memory
-from ppl.live import live_orders, check_holdings
+from ppl.live import live_orders, check_holdings, watch_dropouts
 
 st.set_page_config(page_title="실전 신호 · Price Pattern Lab", page_icon="📋", layout="wide")
 init_state()
@@ -88,7 +89,20 @@ st.caption("모델 보유 종목은 **전략 시작일부터 규칙대로 운용
 
 if st.button("▶ 오늘 신호 계산", type="primary"):
     with st.spinner("마지막 날까지 전략 적용 중…"):
-        ss["live"] = {"out": live_orders(fs, spec, account=float(acct) or None), "name": spec["name"], "asof": last}
+        _out = live_orders(fs, spec, account=float(acct) or None)
+        ss["live"] = {"out": _out, "name": spec["name"], "asof": last, "watch_diff": None}
+    try:                                                   # 감시 목록 변동: 전 거래일 기준으로 같은 계산을 한 번 더 (신호는 캐시라 몇 초)
+        with st.spinner("전 거래일 감시 목록과 비교 중…"):
+            _d = int(fs.C.index.get_loc(pd.Timestamp(_out["summary"]["asof"])))
+            if _d > 0:
+                _prev = live_orders(fs, spec, asof=fs.C.index[_d - 1])
+                _pc = list(_prev["watch"]["종목코드"]) if len(_prev["watch"]) else []
+                _now = set(_out["watch"]["종목코드"]) if len(_out["watch"]) else set()
+                ss["live"]["watch_diff"] = {"base": _prev["summary"]["asof"], "new": [t for t in _now if t not in set(_pc)],
+                                            "drops": watch_dropouts(fs, spec, _out, _pc)}
+                del _prev
+    except Exception as e:                                 # 비교가 실패해도 오늘 신호는 그대로 보여준다
+        st.caption(f"전 거래일 감시 목록 비교를 못 했습니다: {type(e).__name__}")
 
 lv = ss.get("live")
 if not lv:
@@ -137,9 +151,14 @@ if sm.get("short_next") is not None:
 
 watch = o.get("watch", pd.DataFrame())
 alerts = o.get("alerts", pd.DataFrame())
+wd = lv.get("watch_diff")
+if wd and len(watch):
+    watch = watch.copy()
+    watch.insert(0, "신규", np.where(watch["종목코드"].isin(wd["new"]), "🆕", ""))
+_wlab = f"👀 감시 목록 ({len(watch)}" + (f" · 🆕{len(wd['new'])} · 퇴출 {len(wd['drops'])})" if wd else ")")
 t1, t2, t3, t4, t5, t6, t7 = st.tabs([f"🟢 매수 ({sm['n_buy']})", f"🔴 매도 ({sm['n_sell']})", f"➕ 추가매수 ({sm['n_add']})",
                                   f"📌 보유 유지 ({sm['n_hold'] - sm['n_sell']})", f"🔎 후보 전체 ({sm['n_cand']})",
-                                  f"👀 감시 목록 ({len(watch)})", f"🔔 바닥 반등 알림 ({len(alerts)})"])
+                                  _wlab, f"🔔 바닥 반등 알림 ({len(alerts)})"])
 with t1:
     show(o["buys"], "다음 거래일 신규 매수 신호가 없습니다.")
     if len(o["buys"]):
@@ -185,6 +204,13 @@ with t6:
     if len(watch):
         st.caption("유니버스·관문 조건은 모두 통과했지만 **진입 사건(트리거)이 아직 안 난** 종목입니다. 예: 'RS 리더 눌림매수'는 "
                    "RSI(2)가 기준 아래로 내려오는 날 매수 신호가 납니다. 순위 점수 상위 60개까지 표시.")
+    if wd:
+        drops = wd["drops"]
+        st.markdown(f"**🚪 퇴출 목록** — 전 거래일({wd['base']}) 감시 목록에서 빠진 {len(drops)}종목")
+        show(drops, "전 거래일 대비 빠진 종목이 없습니다.")
+        st.caption("사유: '진입 신호 발생'은 눌림 신호가 나서 모델 매수·매수 후보로 넘어간 것(다음 단계), '순위 밖'은 조건은 유지하지만 상위 60개에 못 든 것, "
+                   "'조건 이탈'은 켜진 관문·유니버스 조건 중 못 넘은 항목입니다. 🆕 = 전 거래일 목록에 없던 종목. "
+                   "텔레그램은 마지막으로 보낸 목록과 비교하므로, 전송이 하루 빠진 날은 이 화면(전 거래일 대비)과 다를 수 있습니다.")
 
 # 내려받기
 buf = io.BytesIO()
@@ -192,8 +218,10 @@ with pd.ExcelWriter(buf, engine="openpyxl") as xw:
     pd.DataFrame([{**{k: v for k, v in sm.items() if k != "regime"}, **{f"국면_{k}": v for k, v in sm["regime"].items()},
                    "전략": lv["name"]}]).to_excel(xw, sheet_name="요약", index=False)
     for sheet, key in (("매수", "buys"), ("매도", "sells"), ("추가매수", "adds"), ("보유", "holds"), ("후보", "candidates"), ("감시", "watch"), ("바닥알림", "alerts")):
-        v = o.get(key, pd.DataFrame())
+        v = watch if key == "watch" else o.get(key, pd.DataFrame())
         (v if len(v) else pd.DataFrame({"내용": ["없음"]})).to_excel(xw, sheet_name=sheet, index=False)
+    if wd:
+        (wd["drops"] if len(wd["drops"]) else pd.DataFrame({"내용": ["없음"]})).to_excel(xw, sheet_name="감시_퇴출", index=False)
 st.download_button("⬇ 주문 목록 엑셀로 받기", buf.getvalue(), f"신호_{lv['name']}_{sm['asof']}.xlsx",
                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
