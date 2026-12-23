@@ -219,3 +219,21 @@ def test_index_regime_confirm_and_regime_combine():
     # 국면과 무관하게 같은 비중이면 기존 결합과 같다
     s = combine_accounts_regime({"a": a, "b": b}, {"a": .6, "b": .4}, {"a": .6, "b": .4}, r1, rebalance="ME", on_change=False, cost=0)
     assert np.allclose(s["nav"].values, combine_accounts({"a": a, "b": b}, {"a": .6, "b": .4}, "ME")["nav"].values)
+
+
+def test_watch_dropouts_reasons():
+    from ppl.data import make_sample_dataset
+    from ppl.features import FeatureStore
+    from ppl.presets import BUILTIN
+    from ppl.live import live_orders, watch_dropouts
+    ds = make_sample_dataset(n_kospi=60, n_kosdaq=40, start="2019-01-02", end="2021-12-31")
+    fs = FeatureStore(ds)
+    spec = BUILTIN["코스닥 중소형 RS 리더 · 눌림매수 (시총 1천억+)"]()
+    spec["universe"]["cap_min_eok"] = 0; spec["universe"]["tv_min_eok"] = 0
+    out = live_orders(fs, spec)
+    now = list(out["watch"]["종목코드"]) if len(out["watch"]) else []
+    others = [t for t in fs.C.columns if t not in now][:5]
+    dr = watch_dropouts(fs, spec, out, now + others)
+    assert len(dr) == len(others) and set(dr["종목코드"]) == set(others)
+    assert dr["사유"].str.len().gt(0).all()
+    assert watch_dropouts(fs, spec, out, now).empty            # 빠진 종목 없으면 빈 표

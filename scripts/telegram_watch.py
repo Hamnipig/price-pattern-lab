@@ -36,22 +36,36 @@ def _won(v):
     return f"{v / 10000:.1f}조" if v >= 10000 else f"{v:,.0f}억"
 
 
-def build_message(strategy: str, asof: str, watch) -> list[str]:
+def build_message(strategy: str, asof: str, watch, drops=None, new_codes=None, base_asof=None) -> list[str]:
+    new_codes = set(new_codes or [])
+    chg = ""
+    if base_asof:
+        chg = f"\n{base_asof} 대비: 신규 {len(new_codes)} · 퇴출 {0 if drops is None else len(drops)}"
     head = (f"📋 <b>감시 목록</b> · {html.escape(strategy)}\n"
-            f"기준: {asof} 종가 · {len(watch)}종목\n"
-            "관문은 모두 통과했고 진입 신호(눌림 등)만 남은 종목입니다. 순위 점수 순.")
-    if watch is None or len(watch) == 0:
-        return [head + "\n\n오늘은 감시 목록에 해당하는 종목이 없습니다."]
+            f"기준: {asof} 종가 · {len(watch)}종목{chg}\n"
+            "관문은 모두 통과했고 진입 신호(눌림 등)만 남은 종목입니다. 순위 점수 순, 🆕 = 새로 들어온 종목.")
     lines = []
     for i, d in enumerate(watch.to_dict("records"), 1):
         name = html.escape(str(d.get("종목명", "")))
         code = str(d.get("종목코드", "")).lstrip("A")
         close = d.get("종가")
         close_s = f"{close:,.0f}" if close == close and close is not None else "–"
-        lines.append(f"{i}. <b>{name}</b> ({code}, {d.get('시장', '')})\n"
+        mark = "🆕 " if d.get("종목코드") in new_codes else ""
+        lines.append(f"{i}. {mark}<b>{name}</b> ({code}, {d.get('시장', '')})\n"
                      f"   종가 {close_s} ({_pct(d.get('당일 등락률'))}) · 시총 {_won(d.get('시가총액(억)'))}\n"
                      f"   시장 대비 60일 {_pct(d.get('시장 대비 60일 초과'))} · RS선 고점 대비 {_pct(d.get('상대강도선 60일 고점 대비'))}"
                      f" · RSI(2) {_num(d.get('RSI(2)'))}")
+    if watch is None or len(watch) == 0:
+        lines.append("오늘은 감시 목록에 해당하는 종목이 없습니다.")
+    if drops is not None and len(drops):
+        lines.append(f"\n🚪 <b>퇴출 목록</b> ({base_asof} 목록에서 빠진 {len(drops)}종목)")
+        for d in drops.to_dict("records"):
+            close = d.get("종가")
+            close_s = f"{close:,.0f}" if close == close and close is not None else "–"
+            lines.append(f"• <b>{html.escape(str(d.get('종목명', '')))}</b> ({str(d.get('종목코드', '')).lstrip('A')})"
+                         f" — {html.escape(str(d.get('사유', '')))}\n"
+                         f"   종가 {close_s} ({_pct(d.get('당일 등락률'))}) · 시장 대비 60일 {_pct(d.get('시장 대비 60일 초과'))}"
+                         f" · RS선 고점 대비 {_pct(d.get('상대강도선 60일 고점 대비'))}")
     msgs, cur = [], head + "\n"
     for ln in lines:
         if len(cur) + len(ln) + 2 > LIMIT:
@@ -89,13 +103,14 @@ def main():
     ap.add_argument("--data-dir", required=True, help="기준 파일 폴더의 상위 폴더 (그 안에 krx_marcap/)")
     ap.add_argument("--name", default="krx_marcap")
     ap.add_argument("--strategy", required=True, help="기본 제공 전략 이름")
+    ap.add_argument("--state", default="", help="지난번 보낸 목록을 기억하는 JSON 파일 (퇴출 목록 계산용)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
     from ppl.data import load_dataset
     from ppl.features import FeatureStore
     from ppl.presets import BUILTIN
-    from ppl.live import live_orders
+    from ppl.live import live_orders, watch_dropouts
     if a.strategy not in BUILTIN:
         print(f"알 수 없는 전략: {a.strategy}"); return 2
     ds = load_dataset(a.name, a.data_dir)
@@ -103,8 +118,25 @@ def main():
     spec = BUILTIN[a.strategy]()
     out = live_orders(fs, spec)
     asof = str(ds.C.index[-1].date())
-    msgs = build_message(a.strategy, asof, out["watch"])
-    print(f"기준일 {asof}, 감시 목록 {len(out['watch'])}종목, 메시지 {len(msgs)}통")
+    watch = out["watch"]
+    codes = list(watch["종목코드"]) if len(watch) else []
+    st = {}
+    if a.state and os.path.isfile(a.state):
+        st = json.load(open(a.state, encoding="utf-8"))
+        if st.get("strategy") != a.strategy:
+            st = {}
+    if st.get("asof") and st["asof"] != asof:          # 새 기준일: 지난번 보낸 목록과 비교
+        base_asof, base = st["asof"], st.get("codes", [])
+    else:                                              # 같은 기준일 재전송: 그때 비교한 목록을 그대로
+        base_asof, base = st.get("base_asof"), st.get("base_codes", [])
+    drops = new = None
+    if base_asof:
+        drops = watch_dropouts(fs, spec, out, base)
+        new = [c for c in codes if c not in set(base)]
+    msgs = build_message(a.strategy, asof, watch, drops, new, base_asof)
+    print(f"기준일 {asof}, 감시 목록 {len(codes)}종목, 비교 기준 {base_asof}, "
+          f"신규 {len(new or [])}, 퇴출 {0 if drops is None else len(drops)}, 메시지 {len(msgs)}통")
+    new_state = {"strategy": a.strategy, "asof": asof, "codes": codes, "base_asof": base_asof, "base_codes": base or []}
     if a.dry_run:
         for m in msgs:
             print("-----\n" + m)
@@ -115,6 +147,9 @@ def main():
     for m in msgs:
         send(token, chat, m)
     print("전송 완료")
+    if a.state:
+        os.makedirs(os.path.dirname(os.path.abspath(a.state)), exist_ok=True)
+        json.dump(new_state, open(a.state, "w", encoding="utf-8"), ensure_ascii=False, indent=0)
     return 0
 
 

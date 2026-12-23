@@ -151,7 +151,62 @@ def live_orders(fs: FeatureStore, spec, account: float | None = None, asof=None)
                    nav=float(res.nav.iloc[-1]), cagr_since_start=None, start=sp["period"]["start"],
                    short_now=L.get("short_now"), short_next=L.get("short_next"), short_index=L.get("short_index"))
     return dict(summary=summary, buys=pd.DataFrame(buys), sells=pd.DataFrame(sells), adds=pd.DataFrame(adds),
-                holds=pd.DataFrame(holds), candidates=cands, watch=watch, alerts=alerts, res=res, trades=tr)
+                holds=pd.DataFrame(holds), candidates=cands, watch=watch, alerts=alerts, res=res, trades=tr,
+                _ctx=dict(sig=sig, d=d, cand=set(cand), held=held, picked=picked))
+
+
+def watch_dropouts(fs, spec, out, prev_codes, top=60) -> pd.DataFrame:
+    """전에 감시 목록에 있다가 이번에 빠진 종목과 그 이유.
+    이유: 진입 신호 발생(매수 후보로 이동) / 모델 보유 중 / 순위 밖(조건은 유지) / 조건 이탈(어떤 관문·유니버스 조건을 못 넘었는지)."""
+    from .strategy import _gate, GATES
+    ctx = out["_ctx"]; sig, d = ctx["sig"], ctx["d"]
+    now = set(out["watch"]["종목코드"]) if len(out["watch"]) else set()
+    gone = [t for t in prev_codes if t not in now]
+    if not gone:
+        return pd.DataFrame()
+    C = fs.C; dt = C.index[d]
+    names = fs.ds.meta["name"] if "name" in fs.ds.meta else pd.Series(dtype=str)
+    setup_now = sig.setup.iloc[d] if sig.setup is not None else pd.Series(False, index=C.columns)
+    u = spec["universe"]
+    cap = fs.ds.CAP.iloc[max(0, d - 1)] if getattr(fs.ds, "CAP", None) is not None else None   # 유니버스는 전일 시총 기준
+    tvma = fs.tvma(20).iloc[d]
+    gate_rows = {}
+    for scope, gates in spec["gates"].items():
+        for k, b in gates.items():
+            if b.get("on"):
+                gate_rows[(scope, k)] = _gate(fs, k, b, sig.base).iloc[d]
+    exr = fs.excess_ret(60).iloc[d]
+    rs = fs.rs_line(); rs_off = rs.iloc[d] / rs.iloc[max(0, d - 59):d + 1].max() - 1
+    rows = []
+    for t in gone:
+        px = C[t].iloc[d] if t in C.columns else np.nan
+        if t in ctx["held"] or t in ctx["picked"]:
+            why = "진입 신호 발생 → 모델 매수/보유"
+        elif t in ctx["cand"]:
+            why = "진입 신호 발생 → 매수 후보(한도·슬롯 때문에 미매수)"
+        elif bool(setup_now.get(t, False)):
+            why = f"순위 밖으로 밀림(조건은 유지, 상위 {top}개만 표시)"
+        elif t not in C.columns or not np.isfinite(px):
+            why = "거래 정지·상장폐지 등으로 시세 없음"
+        else:
+            bad = []
+            if not bool(sig.base.iloc[d].get(t, False)):
+                if cap is not None and u.get("cap_min_eok") and not (cap.get(t, np.nan) >= u["cap_min_eok"]):
+                    bad.append(f"시가총액 {u['cap_min_eok']:,.0f}억 미만")
+                if not (tvma.get(t, np.nan) >= u["tv_min_eok"]):
+                    bad.append(f"20일 평균 거래대금 {u['tv_min_eok']:,.0f}억 미만")
+                if getattr(fs.ds, "admin", None) is not None and bool(fs.ds.admin.iloc[d].get(t, False)):
+                    bad.append("관리종목 지정")
+                if not bad:
+                    bad.append("유니버스 조건(시장·거래 가능 여부 등)")
+            for (scope, k), g in gate_rows.items():
+                if not bool(g.get(t, False)):
+                    bad.append(GATES.get(k, {}).get("label", k))
+            why = "조건 이탈: " + (", ".join(bad) if bad else "확인 불가")
+        rows.append({"종목코드": t, "종목명": names.get(t, ""), "사유": why, "종가": px,
+                     "당일 등락률": fs.R[t].iloc[d] if t in fs.R.columns else np.nan,
+                     "시장 대비 60일 초과": exr.get(t, np.nan), "상대강도선 60일 고점 대비": rs_off.get(t, np.nan)})
+    return pd.DataFrame(rows)
 
 
 def _resolve(fs, key):
