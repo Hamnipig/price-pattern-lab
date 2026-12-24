@@ -58,6 +58,8 @@ def preset_model2():
 
 
 def preset_model1():
+    """모델1 원문 '8. 최종 권장 모델' 재현 (2026-12-24 불러올 전략 목록에서 제거, 함수만 참고용으로 유지).
+    코스피+코스닥 CAGR −4.2%·MDD −60.8% (코스피만 +3.2%, 코스닥만 −8.3%). 개선판은 v3 추세추종."""
     s = default_spec("모델1 (원문 최종 권장안)")
     s["regime"]["on"] = False
     s["gates"]["ALL"]["trend"].update(on=True, price_above_mid=False)
@@ -227,7 +229,6 @@ BUILTIN = {
     "v3 추세추종 (최종안)": preset_v3,
     "v3 추세추종 (KOSPI 전용)": preset_v3_kospi,
     "모델2 (원문)": preset_model2,
-    "모델1 (원문 최종 권장안)": preset_model1,
     "역추세 개선 (RS 강세 종목 과매도)": preset_mr_rs,
     "Jarvis v2 · Quality": lambda: preset_qpi("Quality"),
     "Jarvis v2 · Power": lambda: preset_qpi("Power"),
