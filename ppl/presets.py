@@ -93,6 +93,22 @@ def preset_mean_reversion():
     return s
 
 
+def preset_mr_rs():
+    """역추세 개선 (RS 강세 종목 과매도) — 2026-12-24 진단 결과 반영.
+    역추세 예시는 연 670회 매매로 비용이 수익을 다 먹고(거래당 +0.33% → −0.11%), −10% 손절이 갭으로 −12.7%에 체결돼
+    평균회귀 이익을 상쇄했다. 바꾼 점: ① 고정 손절 제거 ② 과매도 기준 RSI(2) < 5 ③ 시가총액 상위 200
+    ④ 최근 60일 시장 대비 초과수익 ≥ 0 (시장보다 강한 종목의 일시적 눌림만).
+    2017~2026: CAGR 6.2%·Sharpe 0.67·MDD −11.2% (2017~21 8.8%, 2022~26 3.6%), 평균 노출 18%."""
+    s = preset_mean_reversion()
+    s["name"] = "역추세 개선 (RS 강세 종목 과매도)"
+    for m in ("KOSPI", "KOSDAQ"):
+        s["trigger"][m]["th"] = 5.0
+    s["exits"]["fixed_stop_pct"]["on"] = False
+    s["universe"]["top_cap"] = 200
+    s["gates"]["ALL"]["rs_excess"].update(on=True, n=60, min_ex=0.0)
+    return s
+
+
 # ---------------------------------------------------------------- 강의 6·7강 GPT v2 잠정 확정 사양 (표 22)
 QPI = {
     "Quality": dict(nav=0.2476, lo=-1.0, lo_incl=False, hi=0.05, hi_incl=True, tv=2.0, top=40),
@@ -212,7 +228,7 @@ BUILTIN = {
     "v3 추세추종 (KOSPI 전용)": preset_v3_kospi,
     "모델2 (원문)": preset_model2,
     "모델1 (원문 최종 권장안)": preset_model1,
-    "역추세 예시 (추세 내 단기 과매도)": preset_mean_reversion,
+    "역추세 개선 (RS 강세 종목 과매도)": preset_mr_rs,
     "Jarvis v2 · Quality": lambda: preset_qpi("Quality"),
     "Jarvis v2 · Power": lambda: preset_qpi("Power"),
     "Jarvis v2 · Impulse": lambda: preset_qpi("Impulse"),
