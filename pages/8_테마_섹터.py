@@ -11,7 +11,8 @@ init_state()
 fs = require_store()
 ss = st.session_state
 st.title("🧭 테마·섹터 — 주도 테마 모니터링")
-st.caption("직접 정한 테마(종목 묶음)로 테마별 강도와 종목 현황을 봅니다. 지금 단계는 **검증 전 지표 모음**입니다 — "
+st.caption("직접 정한 테마(종목 묶음)로 테마별 강도와 종목 현황을 봅니다. 시가총액 1,000억 원 미만인 날은 어느 테마에도 넣지 않습니다(날마다 적용). "
+           "지금 단계는 **검증 전 지표 모음**입니다 — "
            "주도 테마 점수·순위 규칙은 과거 데이터 검증 뒤 확정합니다. 규칙의 기계적 출력이며 투자 권유가 아닙니다.")
 
 meta = fs.ds.meta
@@ -19,6 +20,10 @@ if "themes_df" not in ss:
     ss["themes_df"] = T.load(ss["data_dir"])
     ss["themes_src"] = T.REMOTE.get("source")
 th = ss["themes_df"]
+for _c in T.COLS:                      # 예전 형식(날짜 열 없음)으로 불러온 목록 대비
+    if _c not in th.columns:
+        th[_c] = ""
+th = ss["themes_df"] = th[T.COLS]
 last = fs.C.index[-1]
 
 src = ss.get("themes_src") or "없음"
@@ -31,27 +36,59 @@ tab_in, tab_st, tab_mem = st.tabs(["✏️ 테마 입력", "📊 테마 현황",
 # ------------------------------------------------------------------ 입력
 with tab_in:
     st.markdown("##### 종목 추가")
-    opts = sorted(f"{n} ({c.lstrip('A')})" for c, n in meta["name"].items() if c in fs.C.columns and pd.notna(fs.C[c].iloc[-1]))
+    capn = T.current_cap(fs)
+    opts = sorted(f"{n} ({c.lstrip('A')})" for c, n in meta["name"].items()
+                  if c in fs.C.columns and pd.notna(fs.C[c].iloc[-1]) and capn.get(c, 0) >= T.MIN_CAP)
     code_of = {f"{n} ({c.lstrip('A')})": c for c, n in meta["name"].items()}
-    c = st.columns([2, 4, 2, 1])
+    c = st.columns([2, 4, 1.4, 1.6, 1])
     exist = sorted(th["테마"].unique())
     pick = c[0].selectbox("테마", ["＋ 새 테마"] + exist, key="th_pick")
     name = c[0].text_input("새 테마 이름", key="th_new") if pick == "＋ 새 테마" else pick
     picks = c[1].multiselect("종목 (이름이나 코드로 검색, 여러 개 선택)", opts, key="th_stocks",
-                             help="현재 상장돼 거래 중인 종목만 보입니다. 상장폐지 종목은 아래 표나 파일로 넣으세요.")
-    memo = c[2].text_input("비고 (선택)", key="th_memo", placeholder="예: 대장주, 소부장")
-    if c[3].button("추가", width="stretch", disabled=not (name and picks)):
-        add = pd.DataFrame({"테마": name.strip(), "종목코드": [code_of[p] for p in picks], "종목명": "", "비고": memo})
+                             help=f"지금 거래 중이고 시가총액 {T.MIN_CAP:,}억 원 이상인 종목만 보입니다. 상장폐지 종목은 아래 표나 파일로 넣으세요.")
+    since = c[2].date_input("편입일 (선택)", value=None, key="th_since", help="비우면 처음부터 그 테마로 봅니다.")
+    memo = c[3].text_input("비고 (선택)", key="th_memo", placeholder="예: 대장주, 소부장")
+    if c[4].button("추가", width="stretch", disabled=not (name and picks)):
+        add = pd.DataFrame({"테마": name.strip(), "종목코드": [code_of[p] for p in picks], "종목명": "",
+                            "편입일": since.isoformat() if since else "", "제외일": "", "비고": memo})
         ss["themes_df"], warn = T.normalize(pd.concat([th, add], ignore_index=True), meta)
         ss["th_ver"] = ss.get("th_ver", 0) + 1
         for w in warn:
             st.warning(w)
         st.rerun()
 
+    with st.expander("🔀 테마 옮기기 · 빼기 (이력 남김)"):
+        st.caption("기존 행에 제외일을 적고, 옮길 테마에 같은 날짜를 편입일로 새 행을 만듭니다. 과거는 그때의 구성으로 계산됩니다.")
+        live = th[th["제외일"] == ""]
+        lab = {i: f"{r.종목명} ({r.종목코드.lstrip('A')}) · {r.테마}" for i, r in live.iterrows()}
+        c = st.columns([3, 2, 1.5, 1])
+        mv = c[0].multiselect("옮길 종목 (지금 소속 행)", list(lab), format_func=lab.get, key="th_mv")
+        to = c[1].selectbox("옮길 테마", ["(빼기만)"] + sorted(th["테마"].unique()) + ["＋ 새 테마"], key="th_to")
+        to_name = c[1].text_input("새 테마 이름", key="th_to_new") if to == "＋ 새 테마" else to
+        when = c[2].date_input("날짜", value=(last + pd.offsets.BDay(1)).date(), key="th_when",
+                               help="이 날부터 새 테마 소속 (기존 테마는 이 날부터 제외)")
+        if c[3].button("적용", width="stretch", disabled=not (mv and to_name)):
+            df = th.copy(); w = when.isoformat(); new = []
+            for i in mv:
+                df.loc[i, "제외일"] = w
+                if to_name != "(빼기만)":
+                    r = df.loc[i].copy(); r["테마"], r["편입일"], r["제외일"] = to_name.strip(), w, ""; new.append(r)
+            ss["themes_df"], warn = T.normalize(pd.concat([df, pd.DataFrame(new)], ignore_index=True), meta)
+            ss["th_ver"] = ss.get("th_ver", 0) + 1
+            for x in warn:
+                st.warning(x)
+            st.rerun()
+
     st.markdown("##### 전체 목록 (표에서 바로 고치거나 행 추가·삭제 가능)")
+    small = [r.종목명 for r in th.itertuples() if r.제외일 == "" and r.종목코드 in capn.index and not (capn.get(r.종목코드, 0) >= T.MIN_CAP)]
+    if small:
+        st.info(f"지금 시가총액 {T.MIN_CAP:,}억 원 미만이라 계산에서 빠지는 종목 {len(set(small))}개: " + ", ".join(sorted(set(small))[:15])
+                + (" …" if len(set(small)) > 15 else "") + " (1,000억을 넘는 날부터 다시 들어갑니다)")
     ed = st.data_editor(th, num_rows="dynamic", width="stretch", hide_index=True, key=f"th_editor_{ss.get('th_ver', 0)}",
                         column_config={"종목코드": st.column_config.TextColumn(help="6자리 코드 (A 접두어는 없어도 됨). 비워 두고 종목명만 써도 찾습니다."),
-                                       "종목명": st.column_config.TextColumn(help="저장할 때 데이터의 종목명으로 다시 채웁니다.")})
+                                       "종목명": st.column_config.TextColumn(help="저장할 때 데이터의 종목명으로 다시 채웁니다."),
+                                       "편입일": st.column_config.TextColumn(help="YYYY-MM-DD. 이 날부터 소속. 비우면 처음부터."),
+                                       "제외일": st.column_config.TextColumn(help="YYYY-MM-DD. 이 날부터 소속 아님. 비우면 지금까지.")})
     c = st.columns([1, 1, 2])
     if c[0].button("💾 테마 저장", type="primary", width="stretch"):
         df, warn = T.normalize(ed, meta)
@@ -70,7 +107,8 @@ with tab_in:
         st.rerun()
 
     with st.expander("📁 파일로 한꺼번에 넣기·내려받기"):
-        st.caption("열: **테마, 종목코드, 종목명, 비고** (종목코드나 종목명 중 하나만 있어도 됩니다). 한 종목을 여러 테마에 넣어도 됩니다. "
+        st.caption("열: **테마, 종목코드, 종목명, 편입일, 제외일, 비고** (종목코드나 종목명 중 하나만 있어도 되고, 날짜는 비워도 됩니다). "
+                   "한 종목을 여러 테마에 넣어도 됩니다. "
                    "CSV 또는 엑셀(첫 시트).")
         up = st.file_uploader("CSV·엑셀 파일", type=["csv", "xlsx"], key="th_up")
         mode = st.radio("넣는 방식", ["기존 목록에 더하기", "기존 목록을 바꾸기"], horizontal=True, key="th_mode")
@@ -84,20 +122,23 @@ with tab_in:
             st.rerun()
         c = st.columns(2)
         c[0].download_button("현재 목록 CSV 내려받기", th.to_csv(index=False).encode("utf-8-sig"), "themes.csv", "text/csv", width="stretch")
-        tmpl = pd.DataFrame({"테마": ["반도체", "반도체", "조선"], "종목코드": ["005930", "000660", "009540"],
-                             "종목명": ["삼성전자", "SK하이닉스", "HD한국조선해양"], "비고": ["", "", ""]})
+        tmpl = pd.DataFrame({"테마": ["반도체", "반도체", "조선", "ESS"], "종목코드": ["005930", "000660", "009540", "373220"],
+                             "종목명": ["삼성전자", "SK하이닉스", "HD한국조선해양", "LG에너지솔루션"],
+                             "편입일": ["", "", "", "2024-01-02"], "제외일": ["", "", "", ""], "비고": ["", "대장주", "", "예: 2차전지에서 이동"]})
         c[1].download_button("빈 양식 내려받기", tmpl.to_csv(index=False).encode("utf-8-sig"), "themes_template.csv", "text/csv", width="stretch")
 
 # ------------------------------------------------------------------ 현황
 PCT = {k: "{:+.1%}" for k in ["5일", "20일", "60일", "시장 대비 20일", "시장 대비 60일", "거래대금 비중 변화", "시장 대비 60일", "52주 고가 대비"]}
-PCT.update({"50일선 위 비율": "{:.0%}", "52주 고가 95%+ 비율": "{:.0%}", "거래대금 비중(20일)": "{:.2%}", "종가": "{:,.0f}", "20일 평균 거래대금(억)": "{:,.0f}"})
+PCT.update({"50일선 위 비율": "{:.0%}", "52주 고가 95%+ 비율": "{:.0%}", "거래대금 비중(20일)": "{:.2%}", "종가": "{:,.0f}",
+            "20일 평균 거래대금(억)": "{:,.0f}", "시가총액(억)": "{:,.0f}"})
 if len(th):
     stt, mem = T.status(fs, th)
 else:
     stt, mem = pd.DataFrame(), pd.DataFrame()
 with tab_st:
     if not len(stt):
-        st.info("테마를 먼저 입력하세요.")
+        st.info("테마를 먼저 입력하세요." if not len(th) else
+                f"지금 소속 종목이 있는 테마가 없습니다 (시가총액 {T.MIN_CAP:,}억 미만·편입 기간 밖). '테마별 종목'에서 이유를 볼 수 있습니다.")
     else:
         st.dataframe(stt.style.format({k: v for k, v in PCT.items() if k in stt}, na_rep="–"), width="stretch", hide_index=True)
         st.caption("테마 수익률은 구성 종목 동일가중. '시장 대비'는 각 종목의 소속 시장 지수(코스피200·코스닥150) 대비 초과수익 평균. "
@@ -105,15 +146,25 @@ with tab_st:
                    "시장 대비 20일 순으로 정렬. 지금 테마 구성으로 과거를 계산하므로, 백테스트에 쓰면 사후 편입 편향이 생깁니다.")
         pick = st.multiselect("테마 지수 비교 (최근 1년, 동일가중)", list(stt["테마"]), default=list(stt["테마"][:5]), key="th_chart")
         if pick:
-            ix = pd.DataFrame({t: T.theme_index(fs, th.loc[th["테마"] == t, "종목코드"]) for t in pick}).iloc[-250:]
+            ix = pd.DataFrame({t: T.theme_index(fs, th[th["테마"] == t]) for t in pick}).iloc[-250:]
             st.line_chart(ix / ix.iloc[0] - 1, height=320)
 with tab_mem:
     if not len(mem):
         st.info("테마를 먼저 입력하세요.")
     else:
-        sel = st.selectbox("테마", list(stt["테마"]), key="th_mem_pick")
-        g = mem[mem["테마"] == sel].sort_values("시장 대비 60일", ascending=False)
-        st.dataframe(g.drop(columns=["테마"]).style.format({k: v for k, v in PCT.items() if k in g}, na_rep="–"), width="stretch", hide_index=True)
+        order = list(stt["테마"]) if len(stt) else []
+        sel = st.selectbox("테마", order + sorted(set(mem["테마"]) - set(order)), key="th_mem_pick")
+        g = mem[mem["테마"] == sel]
+        allx = st.toggle("소속이 아닌 종목도 보기 (시총 미만·편입 전·제외일 지남 등)", False, key="th_all")
+        g = (g if allx else g[g["상태"] == "소속"])
+        g = g.assign(_o=g["상태"] != "소속", _k=g.get("시장 대비 60일", pd.Series(index=g.index, dtype=float)))
+        g = g.sort_values(["_o", "_k"], ascending=[True, False]).drop(columns=["_o", "_k"])
+        if not len(g):
+            st.info("지금 이 테마에 소속된 종목이 없습니다. 위 토글을 켜면 빠진 이유를 볼 수 있습니다.")
+        else:
+            g = g.dropna(axis=1, how="all")
+            st.dataframe(g.drop(columns=["테마"]).style.format({k: v for k, v in PCT.items() if k in g}, na_rep="–"),
+                         width="stretch", hide_index=True)
         out = io.BytesIO()
         with pd.ExcelWriter(out) as xw:
             stt.to_excel(xw, sheet_name="테마현황", index=False); mem.to_excel(xw, sheet_name="테마별종목", index=False)

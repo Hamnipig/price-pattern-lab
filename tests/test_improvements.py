@@ -249,9 +249,24 @@ def test_themes_normalize_and_status():
     raw = pd.DataFrame({"테마": ["가", "가", "나", "나", "나"],
                         "종목코드": [codes[0].lstrip("A"), codes[1], "", codes[2], "999999"],
                         "종목명": ["", "", ds.meta["name"][codes[3]], "", ""], "비고": [""] * 5})
+    ds.CAP.loc[:, :] = 5000.0                                  # 시총 조건은 따로 시험
     df, warn = T.normalize(raw, ds.meta)
     assert set(df["종목코드"]) >= set(codes[:4]) and any("999999" in w for w in warn)
     st_, mem = T.status(fs, df[df["종목코드"].isin(fs.C.columns)])
     assert set(st_["테마"]) == {"가", "나"} and len(mem) == 4
     ix = T.theme_index(fs, codes[:2])
     assert abs(ix.iloc[-1] - (1 + fs.R[codes[:2]].mean(axis=1).fillna(0)).prod()) < 1e-9
+    # 편입일·제외일과 시총 1,000억 기준: t일 소속 → t+1일 수익률부터 반영, 미만인 날은 빠짐
+    dts = fs.C.index
+    rows = pd.DataFrame({"테마": ["다", "다"], "종목코드": codes[:2], "종목명": "", "편입일": [str(dts[100].date()), ""],
+                         "제외일": ["", str(dts[300].date())], "비고": ""})
+    m = T.membership(fs, rows)
+    assert not m[codes[0]].iloc[99] and m[codes[0]].iloc[100] and m[codes[1]].iloc[299] and not m[codes[1]].iloc[300]
+    ds.CAP.loc[dts[200]:dts[210], codes[0]] = 500.0
+    m = T.membership(fs, rows)
+    assert not m[codes[0]].loc[dts[200]:dts[210]].any() and m[codes[0]].iloc[211]
+    r = T.theme_index(fs, rows).pct_change()
+    exp = fs.R[codes[:2]].where(m.shift(1, fill_value=False).values).mean(axis=1).fillna(0)
+    assert np.allclose(r.iloc[1:].values, exp.iloc[1:].values)
+    bad, w = T.normalize(pd.DataFrame({"테마": ["라"], "종목코드": [codes[0]], "편입일": ["2021/03/02"], "제외일": ["2020-01-01"]}), ds.meta)
+    assert bad["편입일"].iloc[0] == "2021-03-02" and any("제외일이 편입일" in x for x in w)
