@@ -237,3 +237,21 @@ def test_watch_dropouts_reasons():
     assert len(dr) == len(others) and set(dr["종목코드"]) == set(others)
     assert dr["사유"].str.len().gt(0).all()
     assert watch_dropouts(fs, spec, out, now).empty            # 빠진 종목 없으면 빈 표
+
+
+def test_themes_normalize_and_status():
+    from ppl.data import make_sample_dataset
+    from ppl.features import FeatureStore
+    from ppl import themes as T
+    ds = make_sample_dataset(n_kospi=30, n_kosdaq=10, start="2020-01-02", end="2021-12-31")
+    fs = FeatureStore(ds)
+    codes = list(fs.C.columns[:4])
+    raw = pd.DataFrame({"테마": ["가", "가", "나", "나", "나"],
+                        "종목코드": [codes[0].lstrip("A"), codes[1], "", codes[2], "999999"],
+                        "종목명": ["", "", ds.meta["name"][codes[3]], "", ""], "비고": [""] * 5})
+    df, warn = T.normalize(raw, ds.meta)
+    assert set(df["종목코드"]) >= set(codes[:4]) and any("999999" in w for w in warn)
+    st_, mem = T.status(fs, df[df["종목코드"].isin(fs.C.columns)])
+    assert set(st_["테마"]) == {"가", "나"} and len(mem) == 4
+    ix = T.theme_index(fs, codes[:2])
+    assert abs(ix.iloc[-1] - (1 + fs.R[codes[:2]].mean(axis=1).fillna(0)).prod()) < 1e-9

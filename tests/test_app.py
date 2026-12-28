@@ -131,3 +131,22 @@ def test_regime_combo_page(sample_dir, monkeypatch):
     assert not at.exception, at.exception
     cb = at.session_state["combo"]
     assert cb["reg"] is not None and "국면" in cb["comb"].columns
+
+
+def test_themes_page_add_and_save(sample_dir, monkeypatch, tmp_path):
+    """테마 페이지: 종목 추가 → 저장(토큰 없으면 서버 임시 파일) → 현황 계산."""
+    monkeypatch.chdir(ROOT)
+    monkeypatch.delenv("PPL_STRATEGY_TOKEN", raising=False)
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "8_테마_섹터.py"), default_timeout=300)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    assert not at.exception, at.exception
+    at.text_input(key="th_new").set_value("시험테마").run()
+    ms = at.multiselect(key="th_stocks")
+    ms.set_value(ms.options[:3]).run()
+    [b for b in at.button if b.label == "추가"][0].click().run()
+    assert not at.exception, at.exception
+    assert len(at.session_state["themes_df"]) == 3
+    [b for b in at.button if "테마 저장" in b.label][0].click().run()
+    assert not at.exception, at.exception
+    assert os.path.isfile(os.path.join(sample_dir, "themes.csv"))
