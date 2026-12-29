@@ -175,10 +175,14 @@ with tab_now:
         st.caption("✅ = 지금 국면에서 과거 검증상 맞았던 쪽. 하락장에서는 주도주 신호(52주 고가 근접·상대강도)가 반대로 작동했고, "
                    "반등 확인 후 1개월은 낙폭 과대 쪽, 1~3개월은 52주 고가 근접 쪽이 앞섰습니다 (2017~2026, 반등 확인 31회·하락장 124주). "
                    "효과 크기는 작고 표본이 적어 참고용입니다. 52주 고가 95%+ 비율이 모든 테마에서 낮으면(하락장) 주도 테마 순위의 의미도 약합니다.")
-        st.markdown("##### 테마 밖까지 — 52주 고가에 가장 가까운 종목 (시총 1,000억+·거래대금 5억+ 보통주 전체)")
-        ml = T.market_leaders(fs, th, n=30)
+        st.markdown("##### 전 종목 기준 — 52주 고가에 가장 가까운 종목 (테마 소속과 무관, 시총 1,000억+·거래대금 5억+ 보통주)")
+        only_new = st.toggle("아직 테마에 넣지 않은 종목(미분류)만 보기", False, key="th_ml_new")
+        ml = T.market_leaders(fs, th, n=200 if only_new else 30)
+        if only_new:
+            ml = ml[ml["내 테마"].str.startswith("—")].head(30)
         st.dataframe(ml.drop(columns=["종목코드"]).style.format({k: v for k, v in PCT.items() if k in ml}, na_rep="–"), width="stretch", hide_index=True)
-        st.caption("'— (미분류)'는 아직 어느 테마에도 넣지 않은 종목입니다. 새 주도 테마가 생기는지 볼 때 참고하세요.")
+        st.caption("'내 테마' 칸에 테마 이름이 있으면 이미 넣어 둔 종목이고, '— (미분류)'는 아직 어느 테마에도 없는 종목입니다. "
+                   "미분류 종목이 여럿 모이면 새 테마 후보로 볼 수 있습니다.")
 
 with tab_st:
     if not len(stt):
