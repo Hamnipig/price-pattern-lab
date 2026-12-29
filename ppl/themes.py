@@ -235,16 +235,97 @@ def status(fs, themes: pd.DataFrame, asof=None) -> tuple[pd.DataFrame, pd.DataFr
                      "5일": _ret(ix, 5), "20일": _ret(ix, 20), "60일": _ret(ix, 60),
                      "시장 대비 20일": float(np.nanmean(ex20[cols])), "시장 대비 60일": float(np.nanmean(ex60[cols])),
                      "테마지수 20일선 위": bool(ix.iloc[-1] > ix.iloc[-20:].mean()) if len(ix) >= 20 else None,
+                     "테마지수 52주 고가 대비": float(ix.iloc[-1] / ix.iloc[-252:].max() - 1),
+                     "테마지수 60일 고점 대비": float(ix.iloc[-1] / ix.iloc[-60:].max() - 1),
                      "50일선 위 비율": float(np.mean(c[cols] > ma50[cols])),
                      "52주 고가 95%+ 비율": float(np.mean(c[cols] >= 0.95 * hi[cols])),
                      "거래대금 비중(20일)": share_now, "거래대금 비중 변화": share_now / share_base - 1 if share_base else np.nan})
+        t20 = _ret(ix, 20)
+        hi60 = C.iloc[max(0, d - 59):d + 1][cols].max()
         for x in cols:
             mem.append({"테마": th, "상태": "소속", "종목코드": x, "종목명": fs.ds.meta["name"].get(x, ""), "시장": fs.ds.meta["market"].get(x, ""),
                         "종가": c[x], "시가총액(억)": capd.get(x, np.nan), "5일": _ret(C[x].iloc[: d + 1], 5), "20일": _ret(C[x].iloc[: d + 1], 20),
                         "시장 대비 60일": ex60.get(x, np.nan), "52주 고가 대비": c[x] / hi[x] - 1 if hi.get(x) else np.nan,
+                        "60일 고점 대비": c[x] / hi60[x] - 1, "테마 대비 20일": _ret(C[x].iloc[: d + 1], 20) - t20,
                         "50일선 위": bool(c[x] > ma50[x]) if np.isfinite(ma50.get(x, np.nan)) else None,
                         "20일 평균 거래대금(억)": tv20.get(x, np.nan)})
     st = pd.DataFrame(rows)
     if len(st):
         st = st.sort_values("시장 대비 20일", ascending=False).reset_index(drop=True)
     return st, pd.DataFrame(mem)
+
+
+# ------------------------------------------------------------------ 시장 국면 (검증: claude/테마섹터/하락장_반등_검증_20261229.md)
+BEAR_DD, REBOUND, LOOK, AFTER = -0.15, 0.07, 60, 60
+
+
+def regime(ix: pd.Series, asof=None) -> dict:
+    """지수 국면. 반등 확인 = 252일 고점 대비 −15% 이하였던 60일 내 저점에서 +7% 반등한 첫날 (검증과 같은 규칙).
+    상태: 반등 확인 후 N일(60거래일까지, 그 사이 저점을 다시 깨면 하락장으로) / 하락장(고점 대비 −15% 이하) / 조정(−10%) / 정상."""
+    ix = ix.dropna()
+    if asof is not None:
+        ix = ix.loc[:pd.Timestamp(asof)]
+    hi = ix.rolling(252, min_periods=120).max()
+    dd = ix / hi - 1
+    v, d_ = ix.values, dd.values
+    events, last = [], None
+    for i in range(120, len(ix)):
+        j0 = max(0, i - LOOK)
+        lo = j0 + int(v[j0:i + 1].argmin())
+        if d_[lo] <= BEAR_DD and v[i] / v[lo] - 1 >= REBOUND and (last is None or (ix.index[i] - ix.index[last]).days > 90):
+            events.append((i, lo)); last = i
+    cur_dd = float(d_[-1])
+    out = dict(dd=cur_dd, date=ix.index[-1], events=[(ix.index[i], ix.index[lo], float(d_[lo])) for i, lo in events])
+    if events:
+        i, lo = events[-1]
+        n = len(ix) - 1 - i
+        broke = v[i:].min() < v[lo]                     # 확인 뒤 저점을 다시 깸
+        if n <= AFTER and not broke:
+            out.update(state="반등초기" if n <= 20 else "반등지속", days=n, confirm=ix.index[i], trough=ix.index[lo],
+                       trough_dd=float(d_[lo]), from_trough=float(v[-1] / v[lo] - 1))
+            return out
+    out["state"] = "하락장" if cur_dd <= BEAR_DD else "조정" if cur_dd <= -0.10 else "정상"
+    return out
+
+
+REGIME_TEXT = {
+    "정상": ("주도 테마 = 52주 고가 근접", "고점 근처를 지키는 테마·종목이 이후에도 앞서는 경향 (2022~26 뚜렷, 2017~21 약함)."),
+    "조정": ("주도 테마 = 52주 고가 근접", "고점 대비 −10~−15% 조정 구간. 정상 국면과 같은 기준을 쓰되 신뢰도는 낮게."),
+    "하락장": ("단기 반등 후보 = 낙폭 과대", "하락 진행 중엔 주도주 신호가 반대로 작동: 많이 빠진 테마·종목이 다음 4주 더 오르고 강했던 쪽은 뒤늦게 밀림."),
+    "반등초기": ("1개월 = 낙폭 과대 반등 / 3개월 = 52주 고가 근접", "반등 확인 후 첫 1개월은 많이 빠졌던 쪽의 기술적 반등이 강하고, 3개월로 보면 하락 내내 고점 근처를 지킨 쪽이 앞섬."),
+    "반등지속": ("주도 테마 = 52주 고가 근접", "반등 확인 후 1~3개월: 하락 중에도 52주 고가 근처를 지킨 테마·종목이 이후 주도 (종목 IC 0.057, KRX 업종 0.075)."),
+}
+
+
+def strong_now(fs, themes: pd.DataFrame, stt: pd.DataFrame, mem: pd.DataFrame, top=5) -> dict:
+    """지금 기준 순위: ① 주도 테마(52주 고가 95%+ 비율 → 지수 52주 고가 대비) ② 반등 후보 테마(60일 고점 대비 낙폭)
+    ③ 주도주(주도 테마 안, 52주 고가 근접 순 + 테마 대비 20일) ④ 반등 후보 종목(반등 후보 테마 안 낙폭 큰 순)."""
+    if not len(stt):
+        return {}
+    lead = stt.sort_values(["52주 고가 95%+ 비율", "테마지수 52주 고가 대비"], ascending=False).head(top)
+    reb = stt.sort_values("테마지수 60일 고점 대비").head(top)
+    m = mem[mem["상태"] == "소속"].copy()
+    lt = m[m["테마"].isin(lead["테마"])].sort_values(["52주 고가 대비", "테마 대비 20일"], ascending=False)
+    lt = lt.drop_duplicates("종목코드")
+    rt = m[m["테마"].isin(reb["테마"])].sort_values("60일 고점 대비").drop_duplicates("종목코드")
+    return dict(lead=lead, rebound=reb, lead_stocks=lt, rebound_stocks=rt)
+
+
+def market_leaders(fs, themes: pd.DataFrame, n=30, min_tv=5.0) -> pd.DataFrame:
+    """테마와 무관하게 시총 1,000억+·20일 평균 거래대금 min_tv억+ 보통주 중 52주 고가에 가장 가까운 종목 (편향 없는 전 종목 기준)."""
+    C = fs.C; d = len(C.index) - 1
+    c = C.iloc[d]; hi = fs.ds.H.iloc[max(0, d - 251):d + 1].max()
+    cap = fs.ds.CAP.iloc[d] if getattr(fs.ds, "CAP", None) is not None else pd.Series(np.inf, index=C.columns)
+    tv = fs.tvma(20).iloc[d]
+    ok = (cap >= MIN_CAP) & (tv >= min_tv) & c.notna()
+    if hasattr(fs, "is_common"):
+        ok &= fs.is_common.iloc[d].reindex(ok.index).fillna(False).astype(bool)
+    prox = (c / hi - 1)[ok]
+    ex60 = fs.excess_ret(60).iloc[d]
+    lab = themes.groupby("종목코드")["테마"].apply(lambda s: ", ".join(sorted(set(s)))) if len(themes) else pd.Series(dtype=str)
+    top_ = prox.sort_values(ascending=False).head(n).index
+    return pd.DataFrame({"종목코드": top_, "종목명": [fs.ds.meta["name"].get(x, "") for x in top_],
+                         "시장": [fs.ds.meta["market"].get(x, "") for x in top_], "종가": c[top_].values,
+                         "52주 고가 대비": prox[top_].values, "시장 대비 60일": ex60.reindex(top_).values,
+                         "시가총액(억)": cap[top_].values, "20일 평균 거래대금(억)": tv[top_].values,
+                         "내 테마": [lab.get(x, "— (미분류)") for x in top_]})

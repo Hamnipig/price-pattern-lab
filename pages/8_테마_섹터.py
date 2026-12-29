@@ -31,7 +31,7 @@ st.markdown(f"**데이터 기준일 {last.date()}** · 테마 {th['테마'].nuni
 if T.REMOTE.get("error"):
     st.warning(f"저장소에서 테마를 읽지 못했습니다: {T.REMOTE['error']}")
 
-tab_in, tab_st, tab_mem = st.tabs(["✏️ 테마 입력", "📊 테마 현황", "📋 테마별 종목"])
+tab_now, tab_st, tab_mem, tab_in = st.tabs(["🏆 지금 강한 테마·주도주", "📊 테마 현황", "📋 테마별 종목", "✏️ 테마 입력"])
 
 # ------------------------------------------------------------------ 입력
 with tab_in:
@@ -128,13 +128,58 @@ with tab_in:
         c[1].download_button("빈 양식 내려받기", tmpl.to_csv(index=False).encode("utf-8-sig"), "themes_template.csv", "text/csv", width="stretch")
 
 # ------------------------------------------------------------------ 현황
-PCT = {k: "{:+.1%}" for k in ["5일", "20일", "60일", "시장 대비 20일", "시장 대비 60일", "거래대금 비중 변화", "시장 대비 60일", "52주 고가 대비"]}
+PCT = {k: "{:+.1%}" for k in ["5일", "20일", "60일", "시장 대비 20일", "시장 대비 60일", "거래대금 비중 변화", "52주 고가 대비",
+                               "테마지수 52주 고가 대비", "테마지수 60일 고점 대비", "60일 고점 대비", "테마 대비 20일"]}
 PCT.update({"50일선 위 비율": "{:.0%}", "52주 고가 95%+ 비율": "{:.0%}", "거래대금 비중(20일)": "{:.2%}", "종가": "{:,.0f}",
             "20일 평균 거래대금(억)": "{:,.0f}", "시가총액(억)": "{:,.0f}"})
 if len(th):
     stt, mem = T.status(fs, th)
 else:
     stt, mem = pd.DataFrame(), pd.DataFrame()
+with tab_now:
+    st.markdown("##### 지금 시장 국면")
+    regs = {k: T.regime(fs.ds.index[k]) for k in ("KOSPI", "KOSDAQ") if k in fs.ds.index.columns}
+    NM = {"KOSPI": "코스피200", "KOSDAQ": "코스닥150"}
+    LB = {"정상": "🟢 정상", "조정": "🟡 조정", "하락장": "🔴 하락장", "반등초기": "🟠 반등 확인 초기", "반등지속": "🔵 반등 확인 후"}
+    cols = st.columns(len(regs) + 1)
+    for col, (k, r) in zip(cols, regs.items()):
+        extra = (f" · 확인 {r['confirm'].date()} (+{r['days']}일) · 저점 대비 {r['from_trough']:+.1%}" if r["state"].startswith("반등") else "")
+        col.metric(NM[k], LB[r["state"]], f"고점 대비 {r['dd']:+.1%}", delta_color="off")
+        col.caption(extra.strip(" ·") or (f"마지막 반등 확인 {r['events'][-1][0].date()}" if r["events"] else ""))
+    base = cols[-1].radio("국면 기준", list(regs), format_func=NM.get, key="th_reg_base", horizontal=True,
+                          help="테마가 두 시장에 걸쳐 있어 기준 지수를 고릅니다. 기본은 코스피200.")
+    rg = regs[base]
+    head, why = T.REGIME_TEXT[rg["state"]]
+    st.info(f"**{NM[base]} {LB[rg['state']]} → {head}**  \n{why}")
+    if not len(stt):
+        st.info("테마를 먼저 입력하세요.")
+    else:
+        S = T.strong_now(fs, th, stt, mem, top=5)
+        use_reb = rg["state"] in ("하락장", "반등초기")
+        use_lead = rg["state"] != "하락장"
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown(("✅ " if use_lead else "") + "**주도 테마 — 52주 고가 근접** (3개월 주도 후보)")
+            st.dataframe(S["lead"][["테마", "종목 수", "52주 고가 95%+ 비율", "테마지수 52주 고가 대비", "20일", "시장 대비 60일"]]
+                         .style.format({k: v for k, v in PCT.items()}, na_rep="–"), width="stretch", hide_index=True)
+            st.markdown("주도주 — 주도 테마 안, 52주 고가에 가까운 순")
+            st.dataframe(S["lead_stocks"][["테마", "종목명", "시장", "종가", "52주 고가 대비", "테마 대비 20일", "시장 대비 60일", "시가총액(억)"]].head(20)
+                         .style.format({k: v for k, v in PCT.items()}, na_rep="–"), width="stretch", hide_index=True)
+        with c2:
+            st.markdown(("✅ " if use_reb else "") + "**반등 후보 테마 — 60일 고점 대비 낙폭 과대** (4주 단기)")
+            st.dataframe(S["rebound"][["테마", "종목 수", "테마지수 60일 고점 대비", "5일", "20일", "테마지수 52주 고가 대비"]]
+                         .style.format({k: v for k, v in PCT.items()}, na_rep="–"), width="stretch", hide_index=True)
+            st.markdown("반등 후보 종목 — 반등 후보 테마 안, 60일 고점 대비 많이 빠진 순")
+            st.dataframe(S["rebound_stocks"][["테마", "종목명", "시장", "종가", "60일 고점 대비", "5일", "20일", "시가총액(억)"]].head(20)
+                         .style.format({k: v for k, v in PCT.items()}, na_rep="–"), width="stretch", hide_index=True)
+        st.caption("✅ = 지금 국면에서 과거 검증상 맞았던 쪽. 하락장에서는 주도주 신호(52주 고가 근접·상대강도)가 반대로 작동했고, "
+                   "반등 확인 후 1개월은 낙폭 과대 쪽, 1~3개월은 52주 고가 근접 쪽이 앞섰습니다 (2017~2026, 반등 확인 31회·하락장 124주). "
+                   "효과 크기는 작고 표본이 적어 참고용입니다. 52주 고가 95%+ 비율이 모든 테마에서 낮으면(하락장) 주도 테마 순위의 의미도 약합니다.")
+        st.markdown("##### 테마 밖까지 — 52주 고가에 가장 가까운 종목 (시총 1,000억+·거래대금 5억+ 보통주 전체)")
+        ml = T.market_leaders(fs, th, n=30)
+        st.dataframe(ml.drop(columns=["종목코드"]).style.format({k: v for k, v in PCT.items() if k in ml}, na_rep="–"), width="stretch", hide_index=True)
+        st.caption("'— (미분류)'는 아직 어느 테마에도 넣지 않은 종목입니다. 새 주도 테마가 생기는지 볼 때 참고하세요.")
+
 with tab_st:
     if not len(stt):
         st.info("테마를 먼저 입력하세요." if not len(th) else

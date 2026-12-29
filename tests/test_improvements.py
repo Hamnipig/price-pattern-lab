@@ -270,3 +270,21 @@ def test_themes_normalize_and_status():
     assert np.allclose(r.iloc[1:].values, exp.iloc[1:].values)
     bad, w = T.normalize(pd.DataFrame({"테마": ["라"], "종목코드": [codes[0]], "편입일": ["2021/03/02"], "제외일": ["2020-01-01"]}), ds.meta)
     assert bad["편입일"].iloc[0] == "2021-03-02" and any("제외일이 편입일" in x for x in w)
+
+
+def test_theme_regime_states():
+    from ppl import themes as T
+    idx = pd.bdate_range("2020-01-01", periods=600)
+    up = np.linspace(100, 200, 400)
+    down = np.linspace(200, 150, 100)                       # −25%
+    reb = np.linspace(150, 170, 30)                         # +13% → 반등 확인
+    flat = np.full(70, 170.0)
+    s = pd.Series(np.r_[up, down, reb, flat], index=idx)
+    assert T.regime(s.iloc[:450])["state"] == "조정" and T.regime(s.iloc[:495])["state"] == "하락장"
+    r = T.regime(s.iloc[:520])
+    assert r["state"] == "반등초기" and r["days"] <= 20 and r["trough_dd"] <= -0.15
+    assert T.regime(s.iloc[:560])["state"] == "반등지속"
+    assert T.regime(s)["state"] in ("정상", "조정", "하락장")      # 60거래일 지나면 일반 판정
+    s2 = s.copy(); s2.iloc[540:] = 140.0                     # 확인 뒤 저점 다시 깸
+    assert T.regime(s2.iloc[:545])["state"] == "하락장"
+    assert T.regime(pd.Series(np.linspace(100, 150, 300), index=idx[:300]))["state"] == "정상"
