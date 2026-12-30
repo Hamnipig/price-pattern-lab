@@ -23,7 +23,8 @@ from ppl.presets import BUILTIN  # noqa: E402
 from ppl.strategy import build_signals  # noqa: E402
 
 MAIN = ["v3 추세추종 (최종안)", "Jarvis v2 · Quality", "Jarvis v2 · Power", "Jarvis v2 · Impulse",
-        "하락장 RS 리더 · 눌림매수 (대형·단기)", "코스닥 중소형 RS 리더 · 눌림매수 (시총 1천억+)"]
+        "하락장 RS 리더 · 눌림매수 (대형·단기)", "코스닥 중소형 RS 리더 · 눌림매수 (시총 1천억+)",
+        "꾸준한 우상향 보유 (이평 추세 · 지수 국면 청산)"]
 
 
 def run_all(data_dir, end, names):

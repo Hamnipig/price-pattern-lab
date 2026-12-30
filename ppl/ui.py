@@ -284,6 +284,9 @@ def strategy_editor(spec: dict, markets: list[str]):
         spec["regime"]["source"] = st.radio("국면 판정 지수", src, index=src.index(spec["regime"].get("source", "own")),
                                             format_func=lambda x: "시장별 자기 지수 (KOSPI200 / KOSDAQ150)" if x == "own" else "모든 종목에 KOSPI 지수",
                                             horizontal=True, key=k("reg_src"))
+        spec["regime"]["exit_all"] = st.checkbox("국면 이탈 시 보유 종목도 전량 매도", bool(spec["regime"].get("exit_all", False)),
+                                                 key=k("reg_exit"), disabled=not spec["regime"]["on"],
+                                                 help="끄면 국면 필터는 신규 매수만 막는다. 켜면 지수가 이동평균 아래로 내려간 다음 날 보유 종목을 모두 판다.")
 
     with st.expander("①-2 시장 폭 (Breadth) — 국면 필터 / 노출 조절" + star("breadth"), expanded=False):
         b = spec.setdefault("breadth", dict(DEFAULT_BREADTH))

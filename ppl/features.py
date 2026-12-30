@@ -157,6 +157,34 @@ class FeatureStore:
     def ema(self, n):
         return self._get(("ema", n), lambda: self.C.ewm(span=n, adjust=False, min_periods=n).mean())
 
+    def macd(self, fast=12, slow=26, sig=9):
+        """MACD = EMA(fast) − EMA(slow), 신호선 = MACD의 EMA(sig). (MACD, 신호선) — 가격 단위라 비교는 부호·교차만 쓴다."""
+        def f():
+            m = (self.C.ewm(span=fast, adjust=False, min_periods=slow).mean()
+                 - self.C.ewm(span=slow, adjust=False, min_periods=slow).mean())
+            return m, m.ewm(span=sig, adjust=False, min_periods=sig).mean()
+        return self._get(("macd", fast, slow, sig), f)
+
+    def reg_trend(self, n=90):
+        """로그 종가의 n일 선형회귀: (연율화 기울기, R²). Clenow(2015) '조정 기울기' = 연율 기울기 × R² 재료.
+        연율 기울기 = exp(일 기울기 × 252) − 1. 창 안에 빈 값이 있으면 NaN."""
+        def f():
+            y = np.log(self.C.where(self.C > 0)).astype("float64")
+            t = pd.Series(np.arange(len(y), dtype="float64"), index=y.index)
+            Sy = y.rolling(n, min_periods=n).sum()
+            Syy = (y * y).rolling(n, min_periods=n).sum()
+            Sty = y.mul(t, axis=0).rolling(n, min_periods=n).sum()
+            t0 = t - (n - 1)                                   # 창 첫날의 t
+            Sxy = Sty.sub(Sy.mul(t0, axis=0))                  # x = t − t0 (0..n−1)
+            sx, sxx = n * (n - 1) / 2, (n - 1) * n * (2 * n - 1) / 6
+            cov = Sxy - sx * Sy / n
+            varx = sxx - sx * sx / n
+            vary = Syy - Sy * Sy / n
+            slope = cov / varx
+            r2 = (cov * cov / (varx * vary)).where(vary > 1e-12).clip(0, 1)
+            return (np.exp(slope * 252) - 1).astype("float32"), r2.astype("float32")
+        return self._get(("regtrend", n), f)
+
     def mom_skip(self, n, skip):
         """Skip-k 모멘텀: C(t-skip)/C(t-n) - 1 (예: 12개월 수익률에서 최근 1개월 제외)."""
         return self._get(("momskip", n, skip), lambda: self.C.shift(skip) / self.C.shift(n) - 1)

@@ -51,6 +51,10 @@ GATES = {
                          params=dict(n=(60, 20, 252, 5), tol=(0.05, 0.0, 0.3, 0.01))),
     "smooth_trend": dict(label="꾸준한 상승 (정보 연속성)", desc="Da·Gurun·Warachka(2014) ID ≤ max_id — 하루 급등보다 작은 상승이 쌓인 추세",
                          params=dict(n=(60, 20, 252, 5), max_id=(0.0, -0.5, 0.5, 0.05))),
+    "macd": dict(label="MACD 상승 국면", desc="MACD(빠름·느림 EMA 차) > 신호선 (above_signal), MACD > 0 (above_zero). 둘 다 켜면 둘 다 만족",
+                 params=dict(fast=(12, 5, 30, 1), slow=(26, 10, 60, 1), sig=(9, 3, 20, 1), above_signal=(True,), above_zero=(True,))),
+    "trend_r2": dict(label="꾸준한 우상향 (회귀 R²)", desc="로그 종가 n일 직선 회귀: 연율 기울기 > min_slope & R² ≥ min_r2 — 직선에 가깝게 오른 종목 (Clenow 2015)",
+                     params=dict(n=(90, 20, 252, 10), min_r2=(0.6, 0.0, 0.99, 0.05), min_slope=(0.0, -0.5, 5.0, 0.05))),
     "no_bottom_alert": dict(label="최근 바닥 반등 알림 종목 제외",
                             desc="최근 n일 안에 '급락 뒤 급반등'·'깊은 이격 뒤 50일선 회복' 알림이 있었던 종목은 신규 진입 안 함 "
                                  "(알림 종목은 추세 확인 신호가 나도 60일 성과가 나빴음)",
@@ -73,6 +77,8 @@ TRIGGERS = {
                          params=dict(tv_lo=(1.5, 0.0, 5.0, 0.1), tv_hi=(5.0, 1.5, 50.0, 0.5), require_up=(True,))),
     "ma_cross": dict(label="이동평균 골든크로스", desc="MA빠름이 MA느림을 오늘 상향 돌파",
                      params=dict(fast=(20, 5, 60, 5), slow=(60, 20, 200, 5))),
+    "macd_cross": dict(label="MACD 신호선 상향 돌파", desc="MACD가 신호선을 최근 within일 안에 상향 돌파했고 지금도 위 (above_zero 켜면 돌파일에 MACD > 0 — 상승 추세 안의 재가속)",
+                       params=dict(fast=(12, 5, 30, 1), slow=(26, 10, 60, 1), sig=(9, 3, 20, 1), within=(1, 1, 20, 1), above_zero=(False,))),
     "rsi_oversold": dict(label="RSI 과매도 (역추세)", desc="RSI(n) < th",
                          params=dict(n=(2, 2, 14, 1), th=(10.0, 1.0, 40.0, 1.0))),
     "zscore_low": dict(label="볼린저 하단 이탈 (역추세)", desc="(P−MA n)/σ < th",
@@ -94,6 +100,8 @@ RANK_FACTORS = {
     "mom_skip": dict(label="12-1 모멘텀 (최근 1개월 제외)", n=252),
     "rs_excess": dict(label="시장 대비 초과수익 (n일)", n=60),
     "fip": dict(label="추세 연속성 (−ID, n일)", n=60),
+    "reg_slope_r2": dict(label="조정 기울기 (연율 회귀 기울기 × R², n일)", n=90),
+    "reg_r2": dict(label="추세 직선성 (로그 종가 회귀 R², n일)", n=90),
 }
 
 EXITS = {
@@ -112,6 +120,10 @@ EXITS = {
                         params=dict(fast=(20, 5, 60, 5), slow=(40, 10, 120, 5))),
     "rs_break": dict(label="상대강도선 이탈", desc="(종가 ÷ 시장 지수)가 n일 이동평균 아래로 — 시장보다 약해지기 시작하면 청산",
                      params=dict(n=(20, 5, 60, 5))),
+    "macd_break": dict(label="MACD 하락 전환", desc="MACD < 신호선 (below_zero 켜면 MACD < 0일 때만)",
+                       params=dict(fast=(12, 5, 30, 1), slow=(26, 10, 60, 1), sig=(9, 3, 20, 1), below_zero=(False,))),
+    "r2_break": dict(label="우상향 붕괴 (회귀)", desc="로그 종가 n일 회귀 기울기 ≤ 0 이거나 R² < min_r2",
+                     params=dict(n=(60, 20, 252, 10), min_r2=(0.3, 0.0, 0.95, 0.05))),
 }
 
 MARKETS = ("KOSPI", "KOSDAQ")
@@ -290,6 +302,17 @@ def _gate(fs: FeatureStore, k, p, base):
         return rs >= (1 - p["tol"]) * rs.rolling(int(p["n"]), min_periods=int(p["n"])).max()
     if k == "smooth_trend":
         return fs.info_discreteness(int(p["n"])) <= p["max_id"]
+    if k == "macd":
+        m, sg = fs.macd(int(p["fast"]), int(p["slow"]), int(p["sig"]))
+        g = pd.DataFrame(True, index=C.index, columns=C.columns)
+        if p.get("above_signal", True):
+            g &= m > sg
+        if p.get("above_zero", True):
+            g &= m > 0
+        return g
+    if k == "trend_r2":
+        sl, r2 = fs.reg_trend(int(p["n"]))
+        return (sl > p["min_slope"]) & (r2 >= p["min_r2"])
     if k == "no_bottom_alert":
         return ~fs.bottom_alert_recent(int(p["n"]))
     if k == "no_lottery":
@@ -320,6 +343,12 @@ def state_exit_parts(fs: FeatureStore, spec):
     if ex.get("rs_break", {}).get("on"):
         n = int(ex["rs_break"]["n"]); rs = fs.rs_line()
         out.append((f"상대강도선 MA{n} 이탈", rs < rs.rolling(n, min_periods=n).mean()))
+    if ex.get("macd_break", {}).get("on"):
+        q = ex["macd_break"]; m, sg = fs.macd(int(q["fast"]), int(q["slow"]), int(q["sig"]))
+        out.append(("MACD < 0" if q.get("below_zero") else "MACD 신호선 하향", (m < 0) if q.get("below_zero") else (m < sg)))
+    if ex.get("r2_break", {}).get("on"):
+        q = ex["r2_break"]; sl, r2 = fs.reg_trend(int(q["n"]))
+        out.append((f"{int(q['n'])}일 우상향 붕괴", (sl <= 0) | (r2 < q["min_r2"])))
     if ex.get("trend_break", {}).get("on"):
         t = ex["trend_break"]
         out.append((f"추세 이탈(MA{int(t['fast'])}/{int(t['slow'])})", ~abs_trend(fs, int(t["fast"]), int(t["slow"]))))
@@ -352,6 +381,15 @@ def _trigger(fs: FeatureStore, t):
     if typ == "ma_cross":
         f, s = fs.ma(int(t["fast"])), fs.ma(int(t["slow"]))
         return (f > s) & (f.shift(1) <= s.shift(1))
+    if typ == "macd_cross":
+        m, sg = fs.macd(int(t["fast"]), int(t["slow"]), int(t["sig"]))
+        up = (m > sg) & (m.shift(1) <= sg.shift(1))
+        if t.get("above_zero"):
+            up &= m > 0
+        k = int(t.get("within", 1))
+        if k > 1:
+            up = up.astype("float32").rolling(k, min_periods=1).max() > 0
+        return up & (m > sg)
     if typ == "rsi_oversold":
         return fs.rsi(int(t["n"])) < t["th"]
     if typ == "zscore_low":
@@ -400,6 +438,12 @@ def _factor(fs: FeatureStore, k, n):
         return fs.excess_ret(int(n))
     if k == "fip":
         return -fs.info_discreteness(int(n))
+    if k == "reg_slope_r2":
+        sl, r2 = fs.reg_trend(int(n))
+        return sl * r2
+    if k == "reg_r2":
+        sl, r2 = fs.reg_trend(int(n))
+        return r2.where(sl > 0, 0.0)
     raise KeyError(k)
 
 
@@ -526,6 +570,8 @@ def build_signals(fs: FeatureStore, spec) -> Signals:
     for _, part in state_exit_parts(fs, spec):
         st |= part
     regime = regime_mask(fs, spec)
+    if spec["regime"].get("on") and spec["regime"].get("exit_all"):
+        st |= ~regime                                      # 국면 이탈 시 보유 종목도 다음 날 전량 매도
     expo = brv = None
     if spec.get("breadth", {}).get("on"):
         allow, expo, brv = breadth_signals(fs, spec, base)

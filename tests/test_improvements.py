@@ -288,3 +288,46 @@ def test_theme_regime_states():
     s2 = s.copy(); s2.iloc[540:] = 140.0                     # 확인 뒤 저점 다시 깸
     assert T.regime(s2.iloc[:545])["state"] == "하락장"
     assert T.regime(pd.Series(np.linspace(100, 150, 300), index=idx[:300]))["state"] == "정상"
+
+
+def test_macd_regtrend_no_lookahead_and_math(fs):
+    """MACD·회귀 추세는 t까지의 종가만 쓴다 (미래 값을 바꿔도 과거 값 불변), 회귀 기울기·R²는 numpy polyfit과 같다."""
+    from ppl.features import FeatureStore as FS
+    c = fs.C.columns[0]; i = 260
+    y = np.log(fs.C[c].iloc[i - 89:i + 1].values.astype(float)); x = np.arange(90)
+    b, _ = np.polyfit(x, y, 1)
+    sl, r2 = fs.reg_trend(90)
+    assert abs(float(sl[c].iloc[i]) - (np.exp(b * 252) - 1)) < 1e-3
+    assert abs(float(r2[c].iloc[i]) - np.corrcoef(x, y)[0, 1] ** 2) < 1e-3
+    ds2 = copy.copy(fs.ds); C2 = fs.C.copy(); C2.iloc[i + 1:] *= 3.0; ds2.C = C2
+    f2 = FS(ds2)
+    m1, s1 = fs.macd(12, 26, 9); m2, s2 = f2.macd(12, 26, 9)
+    assert np.allclose(m1.iloc[:i + 1].fillna(0), m2.iloc[:i + 1].fillna(0))
+    assert np.allclose(fs.reg_trend(60)[1].iloc[:i + 1].fillna(0), f2.reg_trend(60)[1].iloc[:i + 1].fillna(0))
+
+
+def test_macd_blocks_and_regime_exit_all(fs):
+    from ppl.strategy import default_spec, _trigger, state_exit_parts
+    m, sg = fs.macd(12, 26, 9)
+    t1 = _trigger(fs, {"type": "macd_cross", "fast": 12, "slow": 26, "sig": 9, "within": 1, "above_zero": False})
+    assert bool((t1 == ((m > sg) & (m.shift(1) <= sg.shift(1)))).all().all())
+    t5 = _trigger(fs, {"type": "macd_cross", "fast": 12, "slow": 26, "sig": 9, "within": 5, "above_zero": False})
+    assert bool((t5 | ~t1).all().all()) and bool((~t5 | (m > sg)).all().all())
+    s = default_spec("t"); s["exits"]["macd_break"].update(on=True, below_zero=True)
+    names = [n for n, _ in state_exit_parts(fs, s)]
+    assert "MACD < 0" in names
+    s["regime"].update(on=True, ma=60, exit_all=True)
+    sig = build_signals(fs, s)
+    assert bool((sig.state_exit | sig.regime).all().all())        # 국면 이탈일은 모두 청산 대상
+
+
+def test_steady_uptrend_preset_entry_exit_consistent(fs):
+    """꾸준한 우상향 프리셋: 진입 신호가 나는 날 종목별 청산 조건(60일선 이탈)이 켜져 있으면 안 된다."""
+    from ppl.presets import BUILTIN
+    s = BUILTIN["꾸준한 우상향 보유 (이평 추세 · 지수 국면 청산)"]()
+    s["universe"].update(cap_min_eok=0, tv_min_eok=0.0)
+    sig = build_signals(fs, s)
+    assert not bool((sig.entry & (fs.C < fs.ma(60))).any().any())
+    assert s["regime"]["exit_all"] and s["trigger"]["KOSDAQ"]["type"] == "none"
+    res, tr = backtest(fs, sig, s)
+    assert np.isfinite(res.nav.iloc[-1])

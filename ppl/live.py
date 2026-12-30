@@ -9,7 +9,7 @@ import copy
 import numpy as np
 import pandas as pd
 from .features import FeatureStore
-from .strategy import build_signals, state_exit_parts
+from .strategy import build_signals, state_exit_parts, regime_mask
 from .engine import backtest
 from .krx import normalize_code
 
@@ -25,6 +25,8 @@ def _rule_reasons(fs, spec, sig, d, ticker):
     out = [lab for lab, part in state_exit_parts(fs, spec) if bool(part[ticker].iloc[d])]
     if spec.get("breadth", {}).get("on") and spec["breadth"].get("exit_all") and not bool(sig.regime[ticker].iloc[d]):
         out.append("시장 폭 악화 (전량 매도)")
+    if spec["regime"].get("on") and spec["regime"].get("exit_all") and not bool(regime_mask(fs, spec)[ticker].iloc[d]):
+        out.append(f"지수 {int(spec['regime']['ma'])}일선 아래 (국면 이탈 · 전량 매도)")
     return ", ".join(out) or "청산 규칙"
 
 
@@ -251,6 +253,8 @@ def check_holdings(fs: FeatureStore, spec, holdings: pd.DataFrame) -> pd.DataFra
         why += [lab for lab, part in parts if bool(part[t].iloc[d])]
         if sp.get("breadth", {}).get("on") and sp["breadth"].get("exit_all") and not bool(sig.regime[t].iloc[d]):
             why.append("시장 폭 악화 (전량 매도)")
+        if sp["regime"].get("on") and sp["regime"].get("exit_all") and not bool(regime_mask(fs, sp)[t].iloc[d]):
+            why.append(f"지수 {int(sp['regime']['ma'])}일선 아래 (국면 이탈 · 전량 매도)")
         if ex["trailing_atr"]["on"]:
             k = ex["trailing_atr"]["k"]
             atr = fs.atr(int(ex["trailing_atr"]["atr_n"]))[t]

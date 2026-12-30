@@ -225,6 +225,31 @@ def preset_rs_dip_small():
     return s
 
 
+def preset_steady_uptrend():
+    """꾸준한 우상향 보유 (이평 추세 · 지수 국면 청산) — 2026-12-30 파라미터 시험(약 260회) 결과.
+    관문: 종가 > 200일선 & 50일선 > 200일선 & 종가 > 50일선 (장기 추세) · 종가 > 60일선 (청산선 위에서만 진입)
+          · 최근 60일 하루 +20% 초과 급등 이력 없음 (복권형 제외) · 주가 1,000원 이상. 유니버스: 전일 시총 1,000억+ · 20일 평균 거래대금 20억+.
+    트리거 없음 — 관문 통과 종목을 추세 연속성(60일 −ID, 작은 상승이 쌓인 순) 상위부터 20종목, 종목당 5%.
+    청산: 종가 < 60일선 OR 소속 지수(KOSPI200/KOSDAQ150) < 90일선이면 전량 매도(국면 이탈) — 국면 회복 전에는 신규 매수 없음.
+    2017~2026: CAGR 19.6%·Sharpe 0.88·MDD −26.9% (2017~21 14.8%·0.83 / 2022~26 24.6%·0.93), 평균 노출 67%, 연 200회 매매.
+    시험에서 효과 없던 것: MACD 신호선 교차 진입(성과 악화), MACD>0 관문·MACD<0 청산(최종 구성에서는 차이 없음), 조정 기울기 순위(급등주 선택)."""
+    s = default_spec("꾸준한 우상향 보유 (이평 추세 · 지수 국면 청산)")
+    s["universe"].update(tv_min_eok=20.0, cap_min_eok=1000, common_only=True, exclude_admin=True, top_cap=0, top_tv=0)
+    s["regime"].update(on=True, ma=90, source="own", exit_all=True)
+    G = s["gates"]["ALL"]
+    G["min_price"].update(on=True, min_px=1000)
+    G["trend"].update(on=True, ma_long=200, ma_mid=50, price_above_mid=True)
+    G["uptrend_only_long"].update(on=True, n=60)                # 청산선(60일선) 아래에서는 진입하지 않음
+    G["no_lottery"].update(on=True, n=60, max_r=0.20)
+    s["trigger"] = {m: {"type": "none"} for m in s["trigger"]}
+    s["rank"]["weights"] = {"fip": 1.0}
+    s["rank"]["params"]["fip"] = 60
+    s["exits"]["ma_break"].update(on=True, n=60)
+    s["sizing"].update(method="equal", w_equal=0.05, w_cap=0.05)
+    s["portfolio"].update(max_pos=20, max_gross=1.0, kosdaq_cap=1.0, sector_max=99)
+    return s
+
+
 BUILTIN = {
     "v3 추세추종 (최종안)": preset_v3,
     "v3 추세추종 (KOSPI 전용)": preset_v3_kospi,
@@ -242,6 +267,7 @@ BUILTIN = {
     "Jarvis v2 · Quality + 보완 + 지수숏(추세 헤지)": lambda: preset_qpi_ls("Quality"),
     "하락장 RS 리더 · 눌림매수 (대형·단기)": preset_rs_dip,
     "코스닥 중소형 RS 리더 · 눌림매수 (시총 1천억+)": preset_rs_dip_small,
+    "꾸준한 우상향 보유 (이평 추세 · 지수 국면 청산)": preset_steady_uptrend,
 }
 
 
