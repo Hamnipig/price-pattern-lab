@@ -32,7 +32,8 @@ st.markdown(f"**데이터 기준일 {last.date()}** · 테마 {th['테마'].nuni
 if T.REMOTE.get("error"):
     st.warning(f"저장소에서 테마를 읽지 못했습니다: {T.REMOTE['error']}")
 
-tab_now, tab_strat, tab_st, tab_mem, tab_in = st.tabs(["🏆 지금 강한 테마·주도주", "📅 테마 전략", "📊 테마 현황", "📋 테마별 종목", "✏️ 테마 입력"])
+tab_now, tab_strat, tab_tr, tab_st, tab_mem, tab_in = st.tabs(["🏆 지금 강한 테마·주도주", "📅 테마 전략", "📈 테마 내 추세 우수주",
+                                                               "📊 테마 현황", "📋 테마별 종목", "✏️ 테마 입력"])
 
 # ------------------------------------------------------------------ 입력
 with tab_in:
@@ -368,3 +369,74 @@ with tab_strat:
             mm = pd.DataFrame(ser).ffill().resample("ME").last().pct_change().dropna()
             st.markdown("월간 수익률 상관")
             st.dataframe(mm.corr().style.format("{:.2f}"), width="content")
+
+# ------------------------------------------------------------------ 테마 안 추세 우수 종목 (주도 테마가 아니어도)
+TFMT = {"추세 연속성": "{:+.2f}", "R²(90일)": "{:.2f}", "90일 추세 연율": "{:+.0%}", "52주 고가 대비": "{:+.1%}", "60일": "{:+.1%}",
+        "테마 대비 60일": "{:+.1%}", "시장 대비 60일": "{:+.1%}", "200일선 대비": "{:+.1%}", "종가": "{:,.0f}", "시가총액(억)": "{:,.0f}",
+        "20일 평균 거래대금(억)": "{:,.0f}", "추세 점수": "{:.0f}", "평균 추세 점수": "{:.0f}", "통과 비율": "{:.0%}",
+        "테마지수 52주 고가 대비": "{:+.1%}", "테마 순위": "{:.0f}"}
+with tab_tr:
+    if not len(th):
+        st.info("테마를 먼저 입력하세요.")
+    else:
+        tkey = (str(last.date()), int(pd.util.hash_pandas_object(th, index=False).sum()))
+        if ss.get("tw_key") != tkey:
+            with st.spinner("테마별 추세 계산 중…"):
+                ss["tw"] = T.trend_within(fs, th); ss["tw_key"] = tkey
+        tw, tsm = ss["tw"]
+        st.caption("테마가 주도권을 잡지 못했어도 그 안에서 추세가 좋은 종목을 찾습니다. "
+                   "**추세 조건**('꾸준한 우상향 보유' 전략의 종목 관문과 같음): 종가 > 200일선 · 50일선 > 200일선 · 종가 > 50일선·60일선 · "
+                   "최근 60일 하루 +20% 초과 급등 없음. "
+                   "**추세 점수(0~100)**: 테마 소속 전 종목 안에서 ① 추세 연속성(60일 중 상승일 비율 − 하락일 비율, 작은 상승이 쌓일수록 높음) "
+                   "② 90일 직선 회귀 R²(오른 경우만) ③ 52주 고가 근접도의 백분위 평균. "
+                   "'테마 순위'는 테마 지수의 52주 고가 위치 순위(테마 전략 A·B가 고르는 기준).")
+        if not len(tw):
+            st.info("지금 소속 종목이 있는 테마가 없습니다.")
+        else:
+            c = st.columns([1, 1, 2])
+            K = c[0].number_input("주도 테마로 볼 상위 순위", 0, 10, 3, key="tw_K", help="이 순위 안의 테마는 아래 '주도 테마 밖' 목록에서 뺍니다. 0이면 전부 포함.")
+            only = c[1].toggle("추세 조건 통과 종목만", True, key="tw_only")
+            n_pass = int(tw.drop_duplicates("종목코드")["_pass"].sum())
+            c[2].markdown(f"**{last.date()} 기준** · 테마 소속 {tw['종목코드'].nunique()}종목 중 추세 조건 통과 **{n_pass}종목**")
+            rank = tsm.set_index("테마")["테마 순위"]
+            show = tsm.assign(구분=["🏆 주도" if r <= K else "" for r in tsm["테마 순위"]])
+            st.markdown("##### 테마별 요약")
+            st.dataframe(show[["구분", "테마", "테마 순위", "테마지수 52주 고가 대비", "소속", "추세 통과", "통과 비율", "평균 추세 점수", "추세 우수 상위 3"]]
+                         .style.format({k: v for k, v in TFMT.items() if k in show}, na_rep="–"), width="stretch", hide_index=True)
+            st.markdown(f"##### 주도 테마 밖의 추세 우수주 (테마 순위 {K + 1}위 이하)")
+            g = tw[tw["테마"].map(rank) > K]
+            if only:
+                g = g[g["_pass"]]
+            if not len(g):
+                st.info("해당 종목이 없습니다.")
+            else:
+                gg = (g.groupby("종목코드", sort=False)
+                       .agg({**{k: "first" for k in g.columns if k not in ("테마", "종목코드", "테마 대비 60일")}, "테마": ", ".join, "테마 대비 60일": "max"})
+                       .reset_index().sort_values(["_pass", "추세 점수"], ascending=[False, False]))
+                cols_ = ["테마", "종목명", "시장", "추세 조건", "추세 점수", "추세 연속성", "R²(90일)", "90일 추세 연율", "52주 고가 대비",
+                         "테마 대비 60일", "시장 대비 60일", "200일선 대비", "종가", "시가총액(억)", "20일 평균 거래대금(억)"]
+                if not only:
+                    cols_.insert(4, "미충족")
+                st.dataframe(gg[cols_].style.format({k: v for k, v in TFMT.items() if k in cols_}, na_rep="–"),
+                             width="stretch", hide_index=True, height=min(38 * len(gg) + 40, 560))
+                st.caption("한 종목이 여러 테마에 있으면 테마 이름을 이어 붙이고, '테마 대비 60일'은 그중 가장 큰 값을 보입니다.")
+            st.markdown("##### 테마 하나 자세히")
+            sel = st.selectbox("테마", list(tsm["테마"]), key="tw_pick",
+                               format_func=lambda t: f"{int(rank[t])}위 · {t} (통과 {int(tsm.set_index('테마').at[t, '추세 통과'])}/{int(tsm.set_index('테마').at[t, '소속'])})")
+            one = tw[tw["테마"] == sel]
+            if only:
+                one = one[one["_pass"]]
+            if not len(one):
+                st.info("이 테마에는 지금 추세 조건을 모두 통과한 종목이 없습니다. 위 '추세 조건 통과 종목만'을 끄면 몇 개를 채웠는지와 미충족 항목을 볼 수 있습니다.")
+            else:
+                cols1 = ["종목명", "시장", "추세 조건", "미충족", "추세 점수", "추세 연속성", "R²(90일)", "90일 추세 연율", "52주 고가 대비",
+                         "테마 대비 60일", "시장 대비 60일", "200일선 대비", "종가", "시가총액(억)", "20일 평균 거래대금(억)"]
+                one = one[[k for k in cols1 if not (only and k == "미충족")]]
+                st.dataframe(one.style.format({k: v for k, v in TFMT.items() if k in one}, na_rep="–"), width="stretch", hide_index=True)
+            st.caption("규칙의 기계적 출력이며 투자 권유가 아닙니다. 추세 연속성이 높고 변동이 지나치게 작은 채 오르는 소형주는 "
+                       "장기 시세조종 종목과 가격 모양이 같을 수 있으니(2023-04 CFD 사태) 거래대금·지분 구조를 따로 확인하세요.")
+            out = io.BytesIO()
+            with pd.ExcelWriter(out) as xw:
+                tsm.to_excel(xw, sheet_name="테마별요약", index=False)
+                tw.drop(columns="_pass").to_excel(xw, sheet_name="종목별추세", index=False)
+            st.download_button("엑셀 내려받기 (요약·종목별 추세)", out.getvalue(), f"테마내_추세우수주_{last.date()}.xlsx", width="content")

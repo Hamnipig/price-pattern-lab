@@ -331,3 +331,22 @@ def test_steady_uptrend_preset_entry_exit_consistent(fs):
     assert s["regime"]["exit_all"] and s["trigger"]["KOSDAQ"]["type"] == "none"
     res, tr = backtest(fs, sig, s)
     assert np.isfinite(res.nav.iloc[-1])
+
+
+def test_trend_within_rules_and_score(fs):
+    """테마 안 추세: 통과 = 5개 조건 모두 충족, 점수 0~100, 요약의 통과 수 = 종목 표 집계."""
+    from ppl import themes as T
+    codes = list(fs.C.columns)
+    th = pd.DataFrame([{"테마": f"T{i}", "종목코드": c, "종목명": "", "편입일": "", "제외일": "", "비고": ""}
+                       for i in range(4) for c in codes[i * 6:(i + 1) * 6]])
+    th, _ = T.normalize(th, fs.ds.meta)
+    df, sm = T.trend_within(fs, th)
+    assert len(df) and len(sm)
+    d = len(fs.C.index) - 1
+    c = fs.C.iloc[d]; ma = lambda n: fs.C.rolling(n).mean().iloc[d]
+    mx = fs.R.rolling(60, min_periods=1).max().iloc[d]
+    exp = (c > ma(200)) & (ma(50) > ma(200)) & (c > ma(50)) & (c > ma(60)) & (mx <= 0.20)
+    assert (df["_pass"] == df["종목코드"].map(exp)).all()
+    assert df["추세 점수"].between(0, 100).all()
+    a = sm.set_index("테마")["추세 통과"].sort_index(); b = df.groupby("테마")["_pass"].sum().sort_index()
+    assert list(a.index) == list(b.index) and (a.values == b.values).all()

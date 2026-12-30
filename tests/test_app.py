@@ -171,6 +171,10 @@ def test_themes_page_strategy_tab(sample_dir, monkeypatch):
     for k in ("A", "B"):
         at.radio(key="ts_kind").set_value(k).run()
         assert not at.exception, at.exception
+    at.toggle(key="tw_only").set_value(False).run()
+    assert not at.exception, at.exception
+    at.selectbox(key="tw_pick").set_value("T3").run()
+    assert not at.exception, at.exception
     at.radio(key="ts_kind").set_value("C").run()
     [b for b in at.button if b.label == "오늘 신호 계산"][0].click().run()
     assert not at.exception, at.exception

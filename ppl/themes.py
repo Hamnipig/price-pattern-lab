@@ -329,3 +329,79 @@ def market_leaders(fs, themes: pd.DataFrame, n=30, min_tv=5.0) -> pd.DataFrame:
                          "52주 고가 대비": prox[top_].values, "시장 대비 60일": ex60.reindex(top_).values,
                          "시가총액(억)": cap[top_].values, "20일 평균 거래대금(억)": tv[top_].values,
                          "내 테마": [lab.get(x, "— (미분류)") for x in top_]})
+
+
+# ------------------------------------------------------------------ 테마 안 추세 우수 종목 (주도 테마가 아니어도)
+TREND_RULES = [("200일선 위", "c > ma200"), ("50일선 > 200일선", "ma50 > ma200"), ("50일선 위", "c > ma50"),
+               ("60일선 위", "c > ma60"), ("60일 내 하루 +20% 초과 급등 없음", "maxr <= 0.20")]
+
+
+def trend_within(fs, themes: pd.DataFrame, asof=None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """테마마다 소속 종목의 추세 상태. 추세 조건 = '꾸준한 우상향 보유' 전략의 종목 관문
+    (종가 > 200일선, 50일선 > 200일선, 종가 > 50·60일선, 최근 60일 하루 +20% 초과 급등 없음).
+    추세 점수(0~100) = 테마 소속 전 종목 안에서 ① 추세 연속성(60일 상승일 − 하락일 비율, Da·Gurun·Warachka 2014)
+    ② 90일 로그 종가 회귀 R²(기울기 > 0일 때만) ③ 52주 고가 근접도 의 백분위 평균.
+    반환: (종목 표, 테마 요약). 테마 요약의 '테마 순위' = 테마 지수 52주 고가 위치 순위(테마 전략 A·B 기준)."""
+    C = fs.C
+    d = len(C.index) - 1 if asof is None else int(C.index.get_indexer([pd.Timestamp(asof)], method="pad")[0])
+    c = C.iloc[d]
+    ma = {n: C.rolling(n, min_periods=n).mean().iloc[d] for n in (50, 60, 200)}
+    maxr = fs.R.rolling(60, min_periods=1).max().iloc[d]
+    fip = -fs.info_discreteness(60).iloc[d]
+    sl, r2 = fs.reg_trend(90)
+    sl, r2 = sl.iloc[d], r2.iloc[d]
+    hi = fs.ds.H.rolling(252, min_periods=60).max().iloc[d]
+    r60 = C.iloc[d] / C.iloc[max(0, d - 60)] - 1
+    ex60 = fs.excess_ret(60).iloc[d]
+    tv20 = fs.tvma(20).iloc[d]
+    capd = fs.ds.CAP.iloc[d] if getattr(fs.ds, "CAP", None) is not None else pd.Series(dtype=float)
+    rows, summ = [], []
+    for th, g in themes.groupby("테마"):
+        m = membership(fs, g)
+        if not len(m.columns):
+            continue
+        now = m.iloc[d]
+        cols = [x for x in m.columns if bool(now.get(x, False)) and np.isfinite(c.get(x, np.nan))]
+        if not cols:
+            continue
+        ix = theme_index(fs, g).iloc[: d + 1]
+        t60 = _ret(ix, 60)
+        prox_t = float(ix.iloc[-1] / ix.iloc[-252:].max()) if len(ix) >= 120 else np.nan
+        summ.append({"테마": th, "소속": len(cols), "_prox": prox_t})
+        for x in cols:
+            v = dict(c=c[x], ma50=ma[50].get(x, np.nan), ma60=ma[60].get(x, np.nan), ma200=ma[200].get(x, np.nan), maxr=maxr.get(x, np.nan))
+            fail = []
+            for lab, rule in TREND_RULES:
+                a, op, b = rule.split()
+                lhs = v[a]; rhs = v[b] if b in v else float(b)
+                if not (np.isfinite(lhs) and np.isfinite(rhs)):
+                    fail.append(lab + " (데이터 부족)")
+                elif not (lhs > rhs if op == ">" else lhs <= rhs):
+                    fail.append(lab)
+            rows.append({"테마": th, "종목코드": x, "종목명": fs.ds.meta["name"].get(x, ""), "시장": fs.ds.meta["market"].get(x, ""),
+                         "추세 조건": "✅ 통과" if not fail else f"{len(TREND_RULES) - len(fail)}/{len(TREND_RULES)}",
+                         "미충족": ", ".join(fail), "_pass": not fail,
+                         "추세 연속성": fip.get(x, np.nan), "R²(90일)": r2.get(x, np.nan) if sl.get(x, 0) > 0 else 0.0,
+                         "90일 추세 연율": sl.get(x, np.nan), "52주 고가 대비": c[x] / hi[x] - 1 if hi.get(x) else np.nan,
+                         "60일": r60.get(x, np.nan), "테마 대비 60일": r60.get(x, np.nan) - t60, "시장 대비 60일": ex60.get(x, np.nan),
+                         "200일선 대비": c[x] / v["ma200"] - 1 if np.isfinite(v["ma200"]) else np.nan,
+                         "종가": c[x], "시가총액(억)": capd.get(x, np.nan), "20일 평균 거래대금(억)": tv20.get(x, np.nan)})
+    df = pd.DataFrame(rows)
+    if not len(df):
+        return df, pd.DataFrame()
+    u = df.drop_duplicates("종목코드").set_index("종목코드")
+    pr = pd.concat([u["추세 연속성"].rank(pct=True), u["R²(90일)"].rank(pct=True), (u["52주 고가 대비"]).rank(pct=True)], axis=1).mean(axis=1)
+    df["추세 점수"] = (100 * df["종목코드"].map(pr)).round(0)
+    sm = pd.DataFrame(summ)
+    sm["테마 순위"] = sm["_prox"].rank(ascending=False, method="min")
+    agg = df.groupby("테마").agg(추세_통과=("_pass", "sum"), 평균_점수=("추세 점수", "mean"))
+    sm = sm.join(agg, on="테마")
+    sm["통과 비율"] = sm["추세_통과"] / sm["소속"]
+    top = (df[df["_pass"]].sort_values("추세 점수", ascending=False).groupby("테마")["종목명"]
+           .apply(lambda s: ", ".join(s.head(3))))
+    sm["추세 우수 상위 3"] = sm["테마"].map(top).fillna("—")
+    sm["테마지수 52주 고가 대비"] = sm["_prox"] - 1
+    sm = (sm.rename(columns={"추세_통과": "추세 통과", "평균_점수": "평균 추세 점수"}).drop(columns="_prox")
+          .sort_values(["테마 순위"]).reset_index(drop=True))
+    df = df.sort_values(["_pass", "추세 점수"], ascending=[False, False]).reset_index(drop=True)
+    return df, sm
