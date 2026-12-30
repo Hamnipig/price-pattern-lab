@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 from ppl.ui import init_state, require_store
 from ppl import themes as T
+from ppl import theme_strats as TS
 
 st.set_page_config(page_title="테마·섹터 · Price Pattern Lab", page_icon="🧭", layout="wide")
 init_state()
@@ -31,7 +32,7 @@ st.markdown(f"**데이터 기준일 {last.date()}** · 테마 {th['테마'].nuni
 if T.REMOTE.get("error"):
     st.warning(f"저장소에서 테마를 읽지 못했습니다: {T.REMOTE['error']}")
 
-tab_now, tab_st, tab_mem, tab_in = st.tabs(["🏆 지금 강한 테마·주도주", "📊 테마 현황", "📋 테마별 종목", "✏️ 테마 입력"])
+tab_now, tab_strat, tab_st, tab_mem, tab_in = st.tabs(["🏆 지금 강한 테마·주도주", "📅 테마 전략", "📊 테마 현황", "📋 테마별 종목", "✏️ 테마 입력"])
 
 # ------------------------------------------------------------------ 입력
 with tab_in:
@@ -218,3 +219,152 @@ with tab_mem:
         with pd.ExcelWriter(out) as xw:
             stt.to_excel(xw, sheet_name="테마현황", index=False); mem.to_excel(xw, sheet_name="테마별종목", index=False)
         st.download_button("엑셀 내려받기 (현황·종목)", out.getvalue(), f"테마현황_{last.date()}.xlsx", width="content")
+
+# ------------------------------------------------------------------ 테마 전략 (A·B 월말 바스켓, C 꾸준한 우상향)
+STRATS = {"A": TS.KINDS["A"], "B": TS.KINDS["B"], "C": "C · 꾸준한 우상향 보유 (이평 추세 · 지수 국면 청산)"}
+C_NAME = "꾸준한 우상향 보유 (이평 추세 · 지수 국면 청산)"
+
+
+def _theme_label(P):
+    """종목코드 → 지금 소속 테마 이름들."""
+    lab = {}
+    for k, m in P["M"].items():
+        cur = m.iloc[-1]
+        for x in cur.index[cur.values]:
+            lab.setdefault(x, []).append(k)
+    return {x: ", ".join(v) for x, v in lab.items()}
+
+
+def _nav_chart(series: dict, height=320):
+    df = pd.DataFrame(series).dropna(how="all").ffill()
+    st.line_chart(df / df.iloc[0], height=height)
+
+
+with tab_strat:
+    if not len(th):
+        st.info("테마를 먼저 입력하세요.")
+    else:
+        key = (str(last.date()), int(pd.util.hash_pandas_object(th, index=False).sum()))
+        if ss.get("ts_key") != key:
+            with st.spinner("테마별 소속·지수 계산 중…"):
+                ss["ts_prep"] = TS.prepare(fs, th); ss["ts_key"] = key
+        P = ss["ts_prep"]
+        lab = _theme_label(P)
+        kind = st.radio("전략", list(STRATS), format_func=STRATS.get, key="ts_kind", horizontal=True)
+        if kind in ("A", "B"):
+            st.caption("**매월 마지막 거래일 종가**로 테마 지수(동일가중)가 52주 최고치에 얼마나 가까운지 순위를 매겨 상위 테마를 고르고, "
+                       "다음 거래일 바스켓을 통째로 바꿉니다. "
+                       + ("A는 고른 테마의 소속 종목 전부를 테마마다 같은 몫으로 나눠 담습니다." if kind == "A" else
+                          "B는 고른 테마마다 종가가 52주 최고가에 가장 가까운 종목만 골라 모두 같은 비중으로 담습니다.")
+                       + " 근거: Hong·Jordan·Liu(2015) 산업 52주 고가, George·Hwang(2004).")
+            c = st.columns(4)
+            K = c[0].number_input("상위 테마 수", 1, 6, 3, key="ts_K")
+            per = c[1].number_input("테마당 종목 수 (B)", 1, 10, 5, key="ts_per", disabled=kind == "A")
+            cost = c[2].number_input("편도 비용 %", 0.0, 1.0, 0.25, 0.05, key="ts_cost",
+                                     help="수수료·슬리피지·매도세 절반을 합친 근사. 바뀐 비중 합계에 곱합니다.") / 100
+            step = c[3].selectbox("재배분 주기", [1, 3], format_func=lambda x: "매월" if x == 1 else "3개월마다", key="ts_step")
+            lr = TS.last_rebalance(P["dates"])
+            cur = TS.basket_table(fs, P, lr, kind, K, per) if lr is not None else pd.DataFrame()
+            nxt = TS.basket_table(fs, P, last, kind, K, per)
+            fmt = {"비중 %": "{:.1f}", "종가": "{:,.0f}", "52주 고가 대비 %": "{:+.1f}", "시가총액(억)": "{:,.0f}"}
+            st.markdown(f"##### 이번 달 바스켓 — {lr.date() if lr is not None else '–'} 종가 기준 (다음 거래일부터 보유)")
+            if cur.empty:
+                st.info("이 날은 조건(소속 3종목 이상인 테마 8개 이상)을 채우지 못해 현금입니다.")
+            else:
+                tops = TS.top_themes(P, lr, K)
+                st.markdown("  ·  ".join(f"**{k}** (52주 고가 대비 {v - 1:+.1%})" for k, v in tops.items()))
+                st.dataframe(cur.drop(columns=["종목코드"]).style.format(fmt, na_rep="–"), width="stretch", hide_index=True, height=min(38 * len(cur) + 40, 460))
+            st.markdown(f"##### 다음 월말 미리보기 — 오늘({last.date()}) 종가로 다시 고르면")
+            if nxt.empty:
+                st.info("오늘 기준으로는 현금입니다.")
+            else:
+                tops2 = TS.top_themes(P, last, K)
+                st.markdown("  ·  ".join(f"**{k}** ({v - 1:+.1%})" for k, v in tops2.items()))
+                now_codes = set(cur["종목코드"]) if len(cur) else set()
+                nxt = nxt.assign(변동=["" if x in now_codes else "🆕 신규" for x in nxt["종목코드"]])
+                gone = cur[~cur["종목코드"].isin(set(nxt["종목코드"]))] if len(cur) else pd.DataFrame()
+                st.dataframe(nxt.drop(columns=["종목코드"]).style.format(fmt, na_rep="–"), width="stretch", hide_index=True, height=min(38 * len(nxt) + 40, 460))
+                if len(gone):
+                    st.caption("지금 기준이면 빠질 종목: " + ", ".join(f"{n}({t})" for n, t in zip(gone["종목명"], gone["테마"])))
+                st.caption("월말 전에는 순위가 바뀔 수 있습니다. 실제 교체는 그 달 마지막 거래일 종가 기준입니다.")
+
+            b = TS.backtest(P, kind, K, per, cost=cost, step=step)
+            S0 = TS.stats(b["r"], b["uni"])
+            Sa, Sb = TS.stats(b["r"].loc[:"2021"], b["uni"]), TS.stats(b["r"].loc["2022":], b["uni"])
+            Su = TS.stats(b["uni"], b["uni"])
+            f_ = lambda d, k, f="{:.1f}": (f.format(d[k]) if d and pd.notna(d.get(k)) else "–")
+            st.markdown("##### 백테스트 (2017-01 ~ 데이터 마지막 날)")
+            m = st.columns(6)
+            m[0].metric("CAGR", f_(S0, "CAGR %") + "%", "기준 " + f_(Su, "CAGR %") + "%", delta_color="off")
+            m[1].metric("Sharpe", f_(S0, "Sharpe", "{:.2f}"), "기준 " + f_(Su, "Sharpe", "{:.2f}"), delta_color="off")
+            m[2].metric("MDD", f_(S0, "MDD %") + "%", "기준 " + f_(Su, "MDD %") + "%", delta_color="off")
+            m[3].metric("기준 대비 연 초과", f_(S0, "기준 대비 연 초과 %", "{:+.1f}") + "%p", "IR " + f_(S0, "IR", "{:.2f}"), delta_color="off")
+            m[4].metric("앞 5년 / 뒤 5년 초과", f_(Sa, "기준 대비 연 초과 %", "{:+.1f}") + " / " + f_(Sb, "기준 대비 연 초과 %", "{:+.1f}") + "%p",
+                        "IR " + f_(Sa, "IR", "{:.2f}") + " / " + f_(Sb, "IR", "{:.2f}"), delta_color="off")
+            m[5].metric("비용", f"연 {100 * b['cost_yr']:.1f}%", f"월 평균 회전율 {b['log']['회전율'].mean():.0%}" if len(b["log"]) else "", delta_color="off")
+            _nav_chart({STRATS[kind].split(" (")[0]: (1 + b["r"]).cumprod(), "기준: 테마 소속 전 종목 동일가중": (1 + b["uni"]).cumprod()})
+            yr = pd.DataFrame({"전략 %": b["r"].groupby(b["r"].index.year).apply(lambda x: (1 + x).prod() - 1) * 100,
+                               "기준 %": b["uni"].groupby(b["uni"].index.year).apply(lambda x: (1 + x).prod() - 1) * 100})
+            yr["초과 %p"] = yr["전략 %"] - yr["기준 %"]
+            st.dataframe(yr.T.style.format("{:+.1f}"), width="stretch")
+            st.warning("⚠️ 지금 테마 목록은 **편입일 없이 현재 구성으로 과거를 계산**합니다. 그 사이 크게 오른 종목이 테마에 들어 있을 가능성이 커서 "
+                       "절대 수익률(CAGR)은 부풀려집니다. 같은 종목 묶음 안에서 비교한 '기준 대비 초과'를 보세요. "
+                       "편향 없는 KRX 업종지수 44개로 같은 규칙(52주 고가 상위 3, 월간)을 돌리면 연 초과 +9.9%·IR 0.55였습니다 — 현실적 기대치의 참고값. "
+                       "시장 하락 방어 장치는 없습니다(MDD가 기준과 비슷).")
+            with st.expander("월별 재배분 기록"):
+                st.dataframe(b["log"].style.format({"회전율": "{:.0%}"}), width="stretch", hide_index=True)
+            out = io.BytesIO()
+            with pd.ExcelWriter(out) as xw:
+                cur.to_excel(xw, sheet_name="이번달_바스켓", index=False)
+                nxt.to_excel(xw, sheet_name="오늘기준_미리보기", index=False)
+                pd.DataFrame({"전략": (1 + b["r"]).cumprod(), "기준": (1 + b["uni"]).cumprod()}).to_excel(xw, sheet_name="NAV")
+                b["log"].to_excel(xw, sheet_name="재배분기록", index=False)
+            st.download_button("엑셀 내려받기 (바스켓·NAV·기록)", out.getvalue(), f"테마전략{kind}_{last.date()}.xlsx", width="content")
+        else:
+            from ppl.presets import BUILTIN
+            from ppl.live import live_orders
+            st.caption("관문: 종가 > 200일선 & 50일선 > 200일선 & 종가 > 50·60일선, 최근 60일 하루 +20% 초과 급등 없음 · "
+                       "순위: 추세 연속성(작은 상승이 쌓인 순) 상위 20종목, 5%씩 · 청산: 종가 < 60일선, "
+                       "소속 지수(코스피200·코스닥150)가 90일선 아래면 전량 매도. 테마와 무관하게 전 종목(시총 1,000억+·거래대금 20억+)에서 고르고, "
+                       "여기서는 각 종목의 내 테마를 붙여 보여 줍니다. 편집·백테스트는 '전략 백테스트', 매일 주문은 '실전 신호' 페이지.")
+            if st.button("오늘 신호 계산", key="ts_c_run", type="primary") or ss.get("ts_c_key") == key:
+                if ss.get("ts_c_key") != key:
+                    with st.spinner("꾸준한 우상향 전략 계산 중… (10~30초)"):
+                        ss["ts_c"] = live_orders(fs, BUILTIN[C_NAME]()); ss["ts_c_key"] = key
+                o = ss["ts_c"]
+                sm = o["summary"]
+                m = st.columns(4)
+                for col, mk, nm in ((m[0], "KOSPI", "코스피200"), (m[1], "KOSDAQ", "코스닥150")):
+                    ix = fs.ds.index[mk]; ma = ix.rolling(90).mean()
+                    on = (sm.get("regime") or {}).get(mk)
+                    col.metric(nm, "🟢 매수 가능" if on else "🔴 국면 이탈 (현금)", f"90일선 대비 {ix.iloc[-1] / ma.iloc[-1] - 1:+.1%}", delta_color="off")
+                m[2].metric("보유 / 매수 / 매도", f"{sm['n_hold']} / {sm['n_buy']} / {sm['n_sell']}")
+                m[3].metric("주식 비중 (다음 날)", f"{sm['gross_after']:.0%}")
+                for k_, title in (("buys", "내일 매수"), ("sells", "내일 매도"), ("holds", "보유 유지")):
+                    d = o.get(k_)
+                    if d is not None and len(d):
+                        st.markdown(f"**{title}**")
+                        st.dataframe(d.assign(내테마=d["종목코드"].map(lab).fillna("— (미분류)")), width="stretch", hide_index=True)
+                if not (sm["n_hold"] or sm["n_buy"] or sm["n_sell"]):
+                    st.info("지금은 보유·주문 없음 — 국면 이탈이거나 조건을 채운 종목이 없습니다.")
+                w = o.get("watch")
+                if w is not None and len(w):
+                    st.markdown("**감시 목록** — 종목 조건은 통과했지만 국면·자리 때문에 못 산 종목 (순위 순, 상위 20)")
+                    st.dataframe(w.head(20).assign(내테마=w["종목코드"].head(20).map(lab).fillna("— (미분류)")), width="stretch", hide_index=True)
+                nav = o["res"]["nav"].loc["2017":]
+                kix = fs.ds.index["KOSPI"].loc["2017":]
+                _nav_chart({"C 꾸준한 우상향": nav, "코스피200": kix})
+                st.caption("주의: 최대 낙폭(−27%)은 2023-04 SG증권발 CFD 폭락 때 대성홀딩스·선광·다올투자증권·하림지주를 들고 있어 생겼습니다. "
+                           "작은 상승이 꾸준히 쌓인 가격 모양은 장기 시세조종 종목과 같아, 거래가 얇고 변동이 지나치게 작은 채 오르는 종목은 따로 확인하세요.")
+
+        with st.expander("세 전략 비교 (2017~, 각 기본값)"):
+            rA = TS.backtest(P, "A", 3, 5)["r"]; rB = TS.backtest(P, "B", 3, 5)["r"]
+            ser = {"A 테마 로테이션": (1 + rA).cumprod(), "B 주도 테마×주도주": (1 + rB).cumprod()}
+            if ss.get("ts_c_key") == key:
+                ser["C 꾸준한 우상향"] = ss["ts_c"]["res"]["nav"].loc["2017":]
+            else:
+                st.caption("C는 위에서 C를 고르고 '오늘 신호 계산'을 누르면 함께 나옵니다.")
+            _nav_chart(ser)
+            mm = pd.DataFrame(ser).ffill().resample("ME").last().pct_change().dropna()
+            st.markdown("월간 수익률 상관")
+            st.dataframe(mm.corr().style.format("{:.2f}"), width="content")

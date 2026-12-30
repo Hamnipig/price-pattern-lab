@@ -150,3 +150,28 @@ def test_themes_page_add_and_save(sample_dir, monkeypatch, tmp_path):
     [b for b in at.button if "테마 저장" in b.label][0].click().run()
     assert not at.exception, at.exception
     assert os.path.isfile(os.path.join(sample_dir, "themes.csv"))
+
+
+def test_themes_page_strategy_tab(sample_dir, monkeypatch):
+    """테마 전략 탭: 테마 10개로 A·B 바스켓·백테스트, C(꾸준한 우상향) 신호 계산이 오류 없이 돈다."""
+    import pandas as pd
+    from ppl.data import load_dataset
+    monkeypatch.chdir(ROOT)
+    monkeypatch.delenv("PPL_STRATEGY_TOKEN", raising=False)
+    ds = load_dataset("sample", sample_dir) if os.path.isdir(os.path.join(sample_dir, "sample")) else None
+    codes = list(pd.read_parquet(os.path.join(sample_dir, os.listdir(sample_dir)[0], "c.parquet")).columns) if ds is None else list(ds.C.columns)
+    rows = [{"테마": f"T{i}", "종목코드": c, "종목명": "", "편입일": "", "제외일": "", "비고": ""}
+            for i in range(10) for c in codes[i * 4:(i + 1) * 4]]
+    at = AppTest.from_file(os.path.join(ROOT, "pages", "8_테마_섹터.py"), default_timeout=300)
+    at.session_state["data_dir"] = sample_dir
+    at.run()
+    at.session_state["themes_df"] = pd.DataFrame(rows)
+    at.run()
+    assert not at.exception, at.exception
+    for k in ("A", "B"):
+        at.radio(key="ts_kind").set_value(k).run()
+        assert not at.exception, at.exception
+    at.radio(key="ts_kind").set_value("C").run()
+    [b for b in at.button if b.label == "오늘 신호 계산"][0].click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["ts_c_key"] is not None
